@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"io"
 	"net"
@@ -11,7 +12,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/bl0rb/gartenamt/middleware"
 	"github.com/bl0rb/gartenamt/models"
 	"github.com/bl0rb/gartenamt/services"
 )
@@ -138,5 +141,26 @@ func TestHostPruefungNurImDesktopModus(t *testing.T) {
 				t.Errorf("Host %q, Desktop %v: Schutz-Header fehlen", host, desktop)
 			}
 		}
+	}
+}
+
+// Während eines Restores erreicht keine Anfrage den Router.
+func TestRestoreSperrtDieAnwendung(t *testing.T) {
+	handler := wrapRouter(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "Seite") }), false)
+	status := func() int {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
+		return rec.Code
+	}
+	if err := middleware.RunExclusive(context.Background(), time.Second, func() error {
+		if got := status(); got != http.StatusServiceUnavailable {
+			t.Errorf("während des Restores: Status %d", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got != http.StatusOK {
+		t.Errorf("nach dem Restore: Status %d", got)
 	}
 }

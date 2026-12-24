@@ -178,3 +178,5 @@ deploy:
       cpus: '1'
       memory: 512M
 ```
+
+Creating or restoring a backup holds the database in memory once; 512M is enough for the maximum backup upload of 256 MiB (a database of about 192 MiB).

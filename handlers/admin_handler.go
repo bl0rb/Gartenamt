@@ -15,6 +15,43 @@ import (
 	"github.com/gorilla/mux"
 )
 
+// eingabeFehler ist eine Meldung für die Person am Formular. Alle übrigen
+// Fehler sind technisch und stehen nur im Log.
+type eingabeFehler string
+
+func (e eingabeFehler) Error() string { return string(e) }
+
+// stammdatenFehler liefert die Formularmeldung zu err. Technische Fehler
+// beantwortet sie selbst mit einer Fehlerseite, dann ist ok false.
+func stammdatenFehler(w http.ResponseWriter, r *http.Request, err error) (meldung string, ok bool) {
+	var eingabe eingabeFehler
+	switch {
+	case errors.As(err, &eingabe):
+		return eingabe.Error(), true
+	case errors.Is(err, models.ErrNameVergeben), isUniqueConstraintViolation(err):
+		return models.ErrNameVergeben.Error(), true
+	case lesefehler(err) == nil:
+		return "Der Eintrag wurde inzwischen gelöscht.", true
+	}
+	log.Printf("ERROR: %s: %v", r.URL.Path, err)
+	RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Der Eintrag konnte nicht gespeichert werden.", r.URL.Path)
+	return "", false
+}
+
+// stammdatenAudit protokolliert das Speichern eines Stammdatensatzes. vorher
+// ist nil bei einem neuen Eintrag und nicht aktiv bei einem zuvor gelöschten.
+func stammdatenAudit(r *http.Request, aktion, bezeichnung string, vorher, nachher interface{}) {
+	felder := auditFelder(vorher)
+	switch {
+	case felder == nil:
+		writeAudit(r, aktion+"_ANGELEGT", bezeichnung+" angelegt", nil, nachher)
+	case felder["aktiv"] == false:
+		writeAudit(r, aktion+"_REAKTIVIERT", bezeichnung+" nach Löschung wieder angelegt ("+auditAenderungen(vorher, nachher)+")", vorher, nachher)
+	default:
+		writeAudit(r, aktion+"_GEAENDERT", bezeichnung+" geändert ("+auditAenderungen(vorher, nachher)+")", vorher, nachher)
+	}
+}
+
 // AdminDashboardHandler zeigt die fachliche Arbeitsübersicht (Handlungsbedarf,
 // Kennzahlen, Letzte Aktivitäten, Schnellzugriff). Seit der Eigentümer-
 // Entscheidung vom 26.08.2026 ist die App eine Arbeitsoberfläche für die
@@ -53,17 +90,21 @@ func AdminVerwaltungHandler(w http.ResponseWriter, r *http.Request) {
 
 // AdminObstartenHandler - CRUD für Obstarten
 func AdminObstartenHandler(w http.ResponseWriter, r *http.Request) {
+	meldung := ""
 	if r.Method == "POST" {
 		// Neue Obstart hinzufügen/bearbeiten
-		if err := handleObstartenPost(r); err != nil {
-			http.Error(w, "Fehler beim Speichern: "+err.Error(), http.StatusInternalServerError)
+		err := handleObstartenPost(r)
+		if err == nil {
+			http.Redirect(w, r, "/admin/obstarten", http.StatusSeeOther)
 			return
 		}
-		http.Redirect(w, r, "/admin/obstarten", http.StatusSeeOther)
-		return
+		var ok bool
+		if meldung, ok = stammdatenFehler(w, r, err); !ok {
+			return
+		}
 	}
 
-	// GET - Alle Obstarten anzeigen
+	// GET oder abgelehnte Eingabe - Alle Obstarten anzeigen
 	obstarten, err := models.GetAllObstarten()
 	if err != nil {
 		http.Error(w, "Fehler beim Laden der Obstarten: "+err.Error(), http.StatusInternalServerError)
@@ -74,22 +115,27 @@ func AdminObstartenHandler(w http.ResponseWriter, r *http.Request) {
 	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":     "Obstarten verwalten",
 		"Obstarten": obstarten,
+		"Error":     meldung,
 	}))
 }
 
 // AdminZieranpflanzungenHandler - CRUD für Zieranpflanzungen
 func AdminZieranpflanzungenHandler(w http.ResponseWriter, r *http.Request) {
+	meldung := ""
 	if r.Method == "POST" {
 		// Neue Zieranpflanzung hinzufügen/bearbeiten
-		if err := handleZieranpflanzungenPost(r); err != nil {
-			http.Error(w, "Fehler beim Speichern: "+err.Error(), http.StatusInternalServerError)
+		err := handleZieranpflanzungenPost(r)
+		if err == nil {
+			http.Redirect(w, r, "/admin/zieranpflanzungen", http.StatusSeeOther)
 			return
 		}
-		http.Redirect(w, r, "/admin/zieranpflanzungen", http.StatusSeeOther)
-		return
+		var ok bool
+		if meldung, ok = stammdatenFehler(w, r, err); !ok {
+			return
+		}
 	}
 
-	// GET - Alle Zieranpflanzungen anzeigen
+	// GET oder abgelehnte Eingabe - Alle Zieranpflanzungen anzeigen
 	zieranpflanzungen, err := models.GetAllZieranpflanzungen()
 	if err != nil {
 		http.Error(w, "Fehler beim Laden der Zieranpflanzungen: "+err.Error(), http.StatusInternalServerError)
@@ -100,6 +146,7 @@ func AdminZieranpflanzungenHandler(w http.ResponseWriter, r *http.Request) {
 	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Zieranpflanzungen verwalten",
 		"Zieranpflanzungen": zieranpflanzungen,
+		"Error":             meldung,
 	}))
 }
 
@@ -117,13 +164,16 @@ func AdminObstartenLoeschenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Obstart deaktivieren (soft delete)
-	query := `UPDATE obstarten SET aktiv = FALSE WHERE id = ?`
-	_, err = models.DB.Exec(query, id)
+	obstart, err := models.GetObstartByID(id)
+	if err == nil {
+		// Obstart deaktivieren (soft delete)
+		err = models.DeactivateObstart(id)
+	}
 	if err != nil {
-		http.Error(w, "Fehler beim Löschen: "+err.Error(), http.StatusInternalServerError)
+		httpLoeschfehler(w, r, err, "Obstart nicht gefunden")
 		return
 	}
+	writeAudit(r, "OBSTART_GELOESCHT", fmt.Sprintf("Obstart %q gelöscht", obstart.Name), obstart, nil)
 
 	http.Redirect(w, r, "/admin/obstarten?success=deleted", http.StatusSeeOther)
 }
@@ -142,13 +192,16 @@ func AdminZieranpflanzungenLoeschenHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Zieranpflanzung deaktivieren (soft delete)
-	query := `UPDATE zieranpflanzungen SET aktiv = FALSE WHERE id = ?`
-	_, err = models.DB.Exec(query, id)
+	zier, err := models.GetZieranpflanzungByID(id)
+	if err == nil {
+		// Zieranpflanzung deaktivieren (soft delete)
+		err = models.DeactivateZieranpflanzung(id)
+	}
 	if err != nil {
-		http.Error(w, "Fehler beim Löschen: "+err.Error(), http.StatusInternalServerError)
+		httpLoeschfehler(w, r, err, "Zieranpflanzung nicht gefunden")
 		return
 	}
+	writeAudit(r, "ZIERANPFLANZUNG_GELOESCHT", fmt.Sprintf("Zieranpflanzung %q gelöscht", zier.Name), zier, nil)
 
 	http.Redirect(w, r, "/admin/zieranpflanzungen?success=deleted", http.StatusSeeOther)
 }
@@ -162,28 +215,37 @@ func handleObstartenPost(r *http.Request) error {
 	einheit := r.FormValue("einheit")
 	standardpreis, err := services.ParseLocalizedFloat(r.FormValue("standardpreis"))
 	if err != nil || standardpreis < 0 {
-		return errors.New("ungueltiger Standardpreis")
+		return eingabeFehler("Bitte einen gültigen Preis ab 0 eingeben.")
 	}
 	maxAnzahl, err := strconv.Atoi(strings.TrimSpace(r.FormValue("max_anzahl")))
 	if err != nil || maxAnzahl < 0 {
-		return errors.New("ungueltige maximale Anzahl")
+		return eingabeFehler("Bitte eine gültige maximale Anzahl ab 0 eingeben.")
 	}
-	beschreibung := r.FormValue("beschreibung")
+	id, err := formularID(r)
+	if err != nil {
+		return err
+	}
 
-	if r.FormValue("id") != "" {
-		// Update bestehende Obstart
-		id, _ := strconv.Atoi(r.FormValue("id"))
-		query := `UPDATE obstarten SET name=?, kategorie=?, einheit=?, standardpreis=?, 
-                  max_anzahl=?, beschreibung=? WHERE id=?`
-		_, err := models.DB.Exec(query, name, kategorie, einheit, standardpreis, maxAnzahl, beschreibung, id)
-		return err
-	} else {
-		// Neue Obstart erstellen
-		query := `INSERT INTO obstarten (name, kategorie, einheit, standardpreis, max_anzahl, beschreibung) 
-                  VALUES (?, ?, ?, ?, ?, ?)`
-		_, err := models.DB.Exec(query, name, kategorie, einheit, standardpreis, maxAnzahl, beschreibung)
+	obstart := &models.ObstArt{ID: id, Name: name, Kategorie: kategorie, Einheit: einheit,
+		Standardpreis: standardpreis, MaxAnzahl: maxAnzahl, Beschreibung: r.FormValue("beschreibung")}
+	vorher, err := obstart.Save()
+	if err != nil {
 		return err
 	}
+	stammdatenAudit(r, "OBSTART", fmt.Sprintf("Obstart %q", obstart.Name), vorher, obstart)
+	return nil
+}
+
+// formularID liefert die ID des zu ändernden Eintrags, 0 beim Anlegen.
+func formularID(r *http.Request) (int, error) {
+	if r.FormValue("id") == "" {
+		return 0, nil
+	}
+	id, err := strconv.Atoi(r.FormValue("id"))
+	if err != nil || id <= 0 {
+		return 0, eingabeFehler("Der zu ändernde Eintrag fehlt.")
+	}
+	return id, nil
 }
 
 func handleZieranpflanzungenPost(r *http.Request) error {
@@ -192,7 +254,7 @@ func handleZieranpflanzungenPost(r *http.Request) error {
 	kategorie := r.FormValue("kategorie")
 	preisProQM, err := services.ParseLocalizedFloat(r.FormValue("preis_pro_qm"))
 	if err != nil || preisProQM < 0 {
-		return errors.New("ungueltiger Preis pro Quadratmeter")
+		return eingabeFehler("Bitte einen gültigen Preis je Quadratmeter ab 0 eingeben.")
 	}
 	beschreibung := r.FormValue("beschreibung")
 
@@ -200,51 +262,53 @@ func handleZieranpflanzungenPost(r *http.Request) error {
 	if maxFlaecheStr := r.FormValue("max_flaeche"); maxFlaecheStr != "" {
 		mf, err := strconv.Atoi(strings.TrimSpace(maxFlaecheStr))
 		if err != nil || mf < 0 {
-			return errors.New("ungueltige maximale Flaeche")
+			return eingabeFehler("Bitte eine gültige maximale Fläche ab 0 eingeben.")
 		}
 		maxFlaeche = &mf
 	}
 
 	// Die Wertermittlung hat je Kategorie ein Feld und damit genau einen Preis.
-	id, _ := strconv.Atoi(r.FormValue("id"))
+	id, err := formularID(r)
+	if err != nil {
+		return err
+	}
 	var vorhanden string
 	err = models.DB.QueryRow(`SELECT name FROM zieranpflanzungen WHERE kategorie = ? AND aktiv = TRUE AND id != ? ORDER BY id`,
 		kategorie, id).Scan(&vorhanden)
 	if err == nil {
-		return fmt.Errorf("für die Kategorie %s ist bereits %q aktiv - bitte diesen Eintrag bearbeiten oder löschen", kategorie, vorhanden)
+		return eingabeFehler(fmt.Sprintf("Für die Kategorie %s ist bereits %q aktiv. Bitte diesen Eintrag bearbeiten oder löschen.", kategorie, vorhanden))
 	}
 	if lesefehler(err) != nil {
 		return err
 	}
 
-	if r.FormValue("id") != "" {
-		// Update bestehende Zieranpflanzung
-		query := `UPDATE zieranpflanzungen SET name=?, kategorie=?, preis_pro_qm=?, 
-                  beschreibung=?, max_flaeche=? WHERE id=?`
-		_, err := models.DB.Exec(query, name, kategorie, preisProQM, beschreibung, maxFlaeche, id)
-		return err
-	} else {
-		// Neue Zieranpflanzung erstellen
-		query := `INSERT INTO zieranpflanzungen (name, kategorie, preis_pro_qm, beschreibung, max_flaeche) 
-                  VALUES (?, ?, ?, ?, ?)`
-		_, err := models.DB.Exec(query, name, kategorie, preisProQM, beschreibung, maxFlaeche)
+	zier := &models.Zieranpflanzung{ID: id, Name: name, Kategorie: kategorie,
+		PreisProQM: preisProQM, Beschreibung: beschreibung, MaxFlaeche: maxFlaeche}
+	vorher, err := zier.Save()
+	if err != nil {
 		return err
 	}
+	stammdatenAudit(r, "ZIERANPFLANZUNG", fmt.Sprintf("Zieranpflanzung %q", zier.Name), vorher, zier)
+	return nil
 }
 
 // AdminBauindexHandler - CRUD für Bauindex
 func AdminBauindexHandler(w http.ResponseWriter, r *http.Request) {
+	meldung := ""
 	if r.Method == "POST" {
 		// Neue/aktualisierte Bauindex hinzufügen/bearbeiten
-		if err := handleBauindexPost(r); err != nil {
-			http.Error(w, "Fehler beim Speichern: "+err.Error(), http.StatusInternalServerError)
+		err := handleBauindexPost(r)
+		if err == nil {
+			http.Redirect(w, r, "/admin/bauindex", http.StatusSeeOther)
 			return
 		}
-		http.Redirect(w, r, "/admin/bauindex", http.StatusSeeOther)
-		return
+		var ok bool
+		if meldung, ok = stammdatenFehler(w, r, err); !ok {
+			return
+		}
 	}
 
-	// GET - Alle Bauindex-Einträge anzeigen
+	// GET oder abgelehnte Eingabe - Alle Bauindex-Einträge anzeigen
 	bauindexEintraege, err := models.GetAllBauindexEintraege()
 	if err != nil {
 		http.Error(w, "Fehler beim Laden der Bauindex-Einträge: "+err.Error(), http.StatusInternalServerError)
@@ -255,6 +319,7 @@ func AdminBauindexHandler(w http.ResponseWriter, r *http.Request) {
 	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Bauindex verwalten",
 		"BauindexEintraege": bauindexEintraege,
+		"Error":             meldung,
 	}))
 }
 
@@ -273,11 +338,15 @@ func AdminBauindexLoeschenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Bauindex-Eintrag löschen
-	err = models.DeleteBauindex(jahr)
+	vorher, err := models.GetBauindexByJahr(jahr)
+	if err == nil {
+		err = models.DeleteBauindex(jahr)
+	}
 	if err != nil {
-		http.Error(w, "Fehler beim Löschen: "+err.Error(), http.StatusInternalServerError)
+		httpLoeschfehler(w, r, err, "Bauindex nicht gefunden")
 		return
 	}
+	writeAudit(r, "BAUINDEX_GELOESCHT", fmt.Sprintf("Bauindex %d gelöscht (Wert %v)", jahr, vorher.Bauindex), vorher, nil)
 
 	http.Redirect(w, r, "/admin/bauindex?success=deleted", http.StatusSeeOther)
 }
@@ -293,14 +362,22 @@ func handleBauindexPost(r *http.Request) error {
 	// Formulardaten verarbeiten
 	jahr, err := strconv.Atoi(strings.TrimSpace(r.FormValue("jahr")))
 	if err != nil || jahr <= 0 {
-		return errors.New("ungueltiges Jahr")
+		return eingabeFehler("Bitte ein gültiges Jahr eingeben.")
 	}
 
 	bauindex, err := services.ParseLocalizedFloat(r.FormValue("bauindex"))
 	if err != nil || bauindex <= 0 {
-		return errors.New("ungueltiger Bauindex")
+		return eingabeFehler("Bitte einen gültigen Bauindex größer als 0 eingeben.")
 	}
 
+	vorher, err := models.GetBauindexByJahr(jahr)
+	if lesefehler(err) != nil {
+		return err
+	}
 	// Bauindex erstellen oder aktualisieren
-	return models.CreateBauindex(jahr, bauindex)
+	if err := models.CreateBauindex(jahr, bauindex); err != nil {
+		return err
+	}
+	stammdatenAudit(r, "BAUINDEX", fmt.Sprintf("Bauindex %d", jahr), vorher, models.Bauindex{Jahr: jahr, Bauindex: bauindex})
+	return nil
 }

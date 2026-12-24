@@ -102,15 +102,22 @@ func testRouter() http.Handler {
 		{"/abrechnung", "invoices.manage", AdminInvoiceManagementHandler},
 		{"/abrechnung/emails/send-bulk", "invoices.manage", SendBulkParzelleEmailHandler},
 		{"/protokolle", "protokolle.manage", AdminProtokollVerwaltungHandler},
+		{"/protokolle/inspektionen/{id}/delete", "protokolle.manage", AdminInspektionLoeschenHandler},
 		{"/inspektion/{parzelle_id}", "protokolle.manage", InspektionHandler},
 		{"/wertermittlung/{parzelle_id}", "protokolle.manage", WertermittlungHandler},
 		{"/admin/verwaltung", "settings.manage", AdminVerwaltungHandler},
 		{"/admin/organization-settings", "settings.manage", OrganizationSettingsHandler},
 		{"/admin/obstarten", "stammdaten.manage", AdminObstartenHandler},
+		{"/admin/obstarten/{id}/delete", "stammdaten.manage", AdminObstartenLoeschenHandler},
 		{"/admin/zieranpflanzungen", "stammdaten.manage", AdminZieranpflanzungenHandler},
+		{"/admin/zieranpflanzungen/{id}/delete", "stammdaten.manage", AdminZieranpflanzungenLoeschenHandler},
 		{"/admin/bauindex", "stammdaten.manage", AdminBauindexHandler},
+		{"/admin/bauindex/{jahr}/delete", "stammdaten.manage", AdminBauindexLoeschenHandler},
 		{"/admin/parzellenstruktur", "parzellen.manage", AdminParzellenVerwaltungHandler},
+		{"/admin/parzellenstruktur/{id}/delete", "parzellen.manage", AdminParzellenLoeschenHandler},
 		{"/admin/backup", "backup.manage", AdminBackupHandler},
+		{"/admin/exports/{filename}", "backup.manage", AdminExportDownloadHandler},
+		{"/admin/exports/{filename}/delete", "backup.manage", AdminExportDeleteHandler},
 		{"/admin/audit-log", "audit.view", AdminAuditLogHandler},
 		{"/admin/system-info", "system.settings", AdminSystemInfoHandler},
 		{"/admin/users", "users.manage", AdminUsersHandlerEnhanced},
@@ -125,7 +132,7 @@ func testRouter() http.Handler {
 	r.HandleFunc("/api/zieranpflanzungen/preise", middleware.RequireAuth(APIZieranpflanzungsPreiseHandler))
 	r.HandleFunc("/api/gemuese/preise", middleware.RequireAuth(APIGemusePreiseHandler))
 	r.HandleFunc("/api/bauindex", middleware.RequireAuth(APIBauindexHandler))
-	return r
+	return middleware.MaintenanceGate(r)
 }
 
 // request schickt eine Anfrage über den Router; form != nil ergibt einen POST.
@@ -215,9 +222,7 @@ func seedAll(t *testing.T, e *testEnv) {
 	must(err)
 
 	writeAudit(httptest.NewRequest(http.MethodGet, "/", nil), "TEST", "Beschreibung", nil, nil)
-	if _, err := models.GetBackupKeyState(); err != nil {
-		t.Fatal(err)
-	}
+	must(models.AcknowledgeBackupKeySaved(models.AuditLog{Benutzer: "chefin"}))
 
 	// Backup und Export für die Dateilisten der Backup-Seite.
 	if _, err := models.CreateDatabaseBackup(); err != nil {

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"archive/zip"
 	"bytes"
 	"database/sql"
 	"encoding/csv"
@@ -25,6 +26,7 @@ const utf8BOM = "\uFEFF"
 
 type CSVService struct {
 	exportDir string
+	archiv    *zip.Writer // gesetzt beim Komplettexport: Ziel statt eigener Dateien
 }
 
 type CSVImportReport struct {
@@ -87,39 +89,65 @@ func istFormelartig(value string) bool {
 	return false
 }
 
+// NewCSVService richtet das Exportverzeichnis ein. Exporte enthalten
+// Pächterdaten im Klartext und sind nur für das Konto der Anwendung lesbar;
+// Chmod holt das für Verzeichnisse aus früheren Versionen nach.
 func NewCSVService() *CSVService {
 	exportDir := "exports"
-	os.MkdirAll(exportDir, 0755)
+	err := os.MkdirAll(exportDir, 0700)
+	if err == nil {
+		err = os.Chmod(exportDir, 0700)
+	}
+	if err != nil {
+		log.Printf("ERROR: Exportverzeichnis: %v", err)
+	}
 	return &CSVService{exportDir: exportDir}
 }
 
 // Export-Funktionen
 
+// ExportAllData schreibt alle exportierbaren Tabellen in eine ZIP-Datei. Fehlt
+// eine Tabelle, scheitert der ganze Export.
 func (s *CSVService) ExportAllData() (string, error) {
-	// Alle CSV-Dateien erstellen
-	exports := map[string]func() (string, error){
-		"parzellen":         s.ExportParzellen,
-		"wertermittlungen":  s.ExportWertermittlungen,
-		"obstarten":         s.ExportObstarten,
-		"zieranpflanzungen": s.ExportZieranpflanzungen,
-		"bauindex":          s.ExportBauindex,
-	}
-
-	var exportedFiles []string
-	for name, exportFunc := range exports {
-		fileName, err := exportFunc()
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", name, err)
+	return s.neueDatei("gesamtexport", "zip", func(file io.Writer) error {
+		archiv := zip.NewWriter(file)
+		inArchiv := &CSVService{exportDir: s.exportDir, archiv: archiv}
+		for _, export := range []func() (string, error){
+			inArchiv.ExportParzellen,
+			inArchiv.ExportWertermittlungen,
+			inArchiv.ExportObstarten,
+			inArchiv.ExportZieranpflanzungen,
+			inArchiv.ExportBauindex,
+		} {
+			if name, err := export(); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
 		}
-		exportedFiles = append(exportedFiles, fileName)
+		return archiv.Close()
+	})
+}
+
+// neueDatei legt eine Exportdatei mit eindeutigem Namen an (CreateTemp vergibt
+// die Rechte 0600) und füllt sie. Jeder Lese- oder Schreibfehler bricht den
+// Export ab und entfernt die angefangene Datei - eine unvollständige Datei darf
+// nicht wie ein gültiger Export aussehen.
+func (s *CSVService) neueDatei(name, endung string, schreiben func(io.Writer) error) (string, error) {
+	file, err := os.CreateTemp(s.exportDir, fmt.Sprintf("%s_%s_*.%s", name, time.Now().Format("2006-01-02_15-04-05"), endung))
+	if err != nil {
+		return "", err
 	}
 
-	// Erste verfügbare Datei zurückgeben (vereinfacht)
-	if len(exportedFiles) > 0 {
-		return exportedFiles[0], nil
+	err = schreiben(file)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(file.Name())
+		return "", err
 	}
 
-	return "", fmt.Errorf("keine Daten exportiert")
+	log.Printf("Export erstellt: %s", filepath.Base(file.Name()))
+	return filepath.Base(file.Name()), nil
 }
 
 // parzellenBasisHeaders sind die Spalten, die jede Parzellen-Datei enthält.
@@ -145,36 +173,24 @@ var (
 )
 
 // exportCSV schreibt das Ergebnis der Abfrage als CSV-Datei ins
-// Exportverzeichnis. Jeder Lese- oder Schreibfehler bricht den Export ab und
-// entfernt die angefangene Datei - eine unvollständige Datei darf nicht wie
-// ein gültiger Export aussehen.
+// Exportverzeichnis oder in das Archiv des Komplettexports.
 func (s *CSVService) exportCSV(name string, headers []string, query string, toRecord func(*sql.Rows) ([]string, error)) (string, error) {
 	rows, err := models.DB.Query(query)
 	if err != nil {
-		return "", err
+		return name, err
 	}
 	defer rows.Close()
 
-	timestamp := time.Now().Format("2006-01-02_15-04-05")
-	fileName := fmt.Sprintf("%s_%s.csv", name, timestamp)
-	filePath := filepath.Join(s.exportDir, fileName)
-
-	file, err := os.Create(filePath)
-	if err != nil {
-		return "", err
+	if s.archiv != nil {
+		out, err := s.archiv.CreateHeader(&zip.FileHeader{Name: name + ".csv", Method: zip.Deflate, Modified: time.Now()})
+		if err != nil {
+			return name, err
+		}
+		return name, writeCSV(out, headers, rows, toRecord)
 	}
-
-	err = writeCSV(file, headers, rows, toRecord)
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		os.Remove(filePath)
-		return "", err
-	}
-
-	log.Printf("CSV exportiert: %s", fileName)
-	return fileName, nil
+	return s.neueDatei(name, "csv", func(file io.Writer) error {
+		return writeCSV(file, headers, rows, toRecord)
+	})
 }
 
 // writeCSV schreibt BOM, Kopfzeile und alle Datenzeilen und meldet den ersten

@@ -17,7 +17,8 @@
         <div class="alert alert-danger">
             <strong><i class="fas fa-exclamation-triangle"></i> Warnung:</strong>
             Das Löschen von Protokollen kann nicht rückgängig gemacht werden!
-            Bei Inspektionen werden auch abhängige Wertermittlungen gelöscht.
+            Wertermittlungen, die mit einer Inspektion verknüpft sind, werden mit ihr gelöscht. Alle anderen
+            Wertermittlungen der Parzelle bleiben erhalten.
         </div>
 
         <!-- Tabs für Inspektionen und Wertermittlungen -->
@@ -204,7 +205,7 @@
                                                     <i class="fas fa-file-pdf"></i>
                                                 </a>
                                                 <button type="button" class="btn btn-outline-danger btn-sm"
-                                                        onclick="confirmDeleteInspektion({{.Inspektion.ID}}, '{{.ParzelleNummer}}')"
+                                                        onclick="confirmDeleteInspektion({{.Inspektion.ID}}, '{{.ParzelleNummer}}', {{.AnzahlWertermittlungen}})"
                                                         title="Löschen">
                                                     <i class="fas fa-trash"></i>
                                                 </button>
@@ -270,9 +271,7 @@
                     <i class="fas fa-exclamation-triangle"></i>
                     <strong>Warnung:</strong> Diese Aktion kann nicht rückgängig gemacht werden!
                 </div>
-                <div class="alert alert-warning">
-                    <strong>Hinweis:</strong> Alle abhängigen Wertermittlungen werden ebenfalls gelöscht!
-                </div>
+                <div class="alert alert-warning" id="delete-inspektion-abhaengig"></div>
                 <p>Sind Sie sicher, dass Sie die Inspektion für Parzelle <strong id="delete-inspektion-parzelle"></strong> löschen möchten?</p>
                 <hr>
                 <p>Geben Sie zur Bestätigung <strong>LOESCHEN</strong> ein:</p>
@@ -318,9 +317,12 @@ function executeWertermittlungLoesung() {
 }
 
 // Inspektion löschen
-function confirmDeleteInspektion(id, parzelleNummer) {
+function confirmDeleteInspektion(id, parzelleNummer, wertermittlungen) {
     currentDeleteInspektionId = id;
     document.getElementById('delete-inspektion-parzelle').textContent = parzelleNummer;
+    document.getElementById('delete-inspektion-abhaengig').textContent = wertermittlungen > 0
+        ? `${wertermittlungen} mit dieser Inspektion verknüpfte Wertermittlung(en) werden ebenfalls gelöscht!`
+        : 'Mit dieser Inspektion ist keine Wertermittlung verknüpft. Wertermittlungen der Parzelle bleiben erhalten.';
     document.getElementById('delete-inspektion-confirmation').value = '';
     document.getElementById('confirm-delete-inspektion-btn').disabled = true;
     

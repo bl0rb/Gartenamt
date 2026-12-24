@@ -295,6 +295,7 @@ func main() {
 	// System-Management
 	adminRoutes.HandleFunc("/backup", middleware.RequirePermission("backup.manage", handlers.AdminBackupHandler)).Methods("GET", "POST")
 	adminRoutes.HandleFunc("/exports/{filename}", middleware.RequirePermission("backup.manage", handlers.AdminExportDownloadHandler)).Methods("GET")
+	adminRoutes.HandleFunc("/exports/{filename}/delete", middleware.RequirePermission("backup.manage", handlers.AdminExportDeleteHandler)).Methods("POST")
 	// Download einzelner Backup-Dateien - dasselbe Gate wie die Backup-Seite.
 	adminRoutes.HandleFunc("/backups/{filename}", middleware.RequirePermission("backup.manage", handlers.AdminBackupDownloadHandler)).Methods("GET")
 	adminRoutes.HandleFunc("/audit-log", middleware.RequirePermission("audit.view", handlers.AdminAuditLogHandler)).Methods("GET")
@@ -447,11 +448,12 @@ func listenThenInit(addr string, initData func()) (net.Listener, error) {
 //	LocalHostOnly    -> nur im Desktop-Modus: Zugriff nur über localhost
 //	LimitRequestBody -> Obergrenze für Request-Körper
 //	CSRFProtect      -> Origin/Referer-Prüfung für schreibende Methoden
+//	MaintenanceGate  -> 503, solange ein Restore die Datenbank austauscht
 //
 // Im Server-Modus gibt es keine Host-Prüfung: die Anwendung ist dort über
 // NAS-Adresse, Rechnername oder Proxy unter Namen erreichbar, die sie nicht kennt.
 func wrapRouter(router http.Handler, desktopMode bool) http.Handler {
-	handler := middleware.LimitRequestBody(middleware.CSRFProtect(router))
+	handler := middleware.LimitRequestBody(middleware.CSRFProtect(middleware.MaintenanceGate(router)))
 	if desktopMode {
 		handler = middleware.LocalHostOnly(handler)
 	}

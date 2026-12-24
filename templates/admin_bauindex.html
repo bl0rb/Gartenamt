@@ -8,6 +8,10 @@
             </a>
         </div>
 
+        {{if .Error}}
+        <div class="alert alert-danger" role="alert"><i class="fas fa-exclamation-triangle"></i> {{.Error}} Es wurde nichts gespeichert.</div>
+        {{end}}
+
         <!-- Bauindex-Eintrag hinzufügen/aktualisieren -->
         <div class="card mb-4" id="neu">
             <div class="card-header">

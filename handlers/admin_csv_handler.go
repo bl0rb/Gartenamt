@@ -1,14 +1,16 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -25,20 +27,21 @@ func AdminBackupHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// GET - Backup/CSV Interface anzeigen
-	renderBackupPage(w, r, nil)
+	renderBackupPage(w, r, nil, "")
 }
 
 // renderBackupPage zeigt die Backup-/CSV-Seite. importReport ist nur nach einem
-// Import mit fehlerhaften Zeilen gesetzt: deren Meldungen können lang sein und
-// Pächterdaten enthalten, sie gehören deshalb nicht in eine Redirect-URL.
-func renderBackupPage(w http.ResponseWriter, r *http.Request, importReport *services.CSVImportReport) {
+// Import mit fehlerhaften Zeilen gesetzt, fehler nach einer gescheiterten
+// Aktion: Die Meldungen können lang sein und Pächterdaten enthalten, sie
+// gehören deshalb nicht in eine Redirect-URL.
+func renderBackupPage(w http.ResponseWriter, r *http.Request, importReport *services.CSVImportReport, fehler string) {
 	csvService := services.NewCSVService()
 
 	// Bestehende Export-/Backup-Dateien auflisten. Glob liefert Pfade inkl.
 	// Verzeichnis-Präfix (z.B. "exports/foo.csv") - für die Download-Links im
 	// Template (/admin/exports/{filename} bzw. /admin/backups/{filename}, je
 	// ein einzelnes mux-Pfadsegment ohne Slash) wird nur der Dateiname benötigt.
-	exportFiles := listFileNames("exports/*.csv")
+	exportFiles := append(listFileNames("exports/*.csv"), listFileNames("exports/*.zip")...)
 	backupFiles := listFileNames("backups/*.kgbak")
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_backup.html"))
@@ -48,7 +51,7 @@ func renderBackupPage(w http.ResponseWriter, r *http.Request, importReport *serv
 		"BackupFiles":  backupFiles,
 		"CSVService":   csvService,
 		"Success":      r.URL.Query().Get("success"),
-		"Error":        r.URL.Query().Get("error"),
+		"Error":        fehler,
 		"Table":        r.URL.Query().Get("table"),
 		"ImportInfo":   r.URL.Query().Get("import_info"),
 		"VerifyInfo":   r.URL.Query().Get("verify_info"),
@@ -68,7 +71,40 @@ func listFileNames(pattern string) []string {
 	return names
 }
 
+// backupUploadDauer begrenzt Upload und Verarbeitung eines Backups. Die
+// allgemeinen Fristen des Servers sind für große Dateien im WLAN zu kurz.
+const backupUploadDauer = 30 * time.Minute
+
+// maxUploadImSpeicher entspricht dem Vorgabewert von net/http.
+const maxUploadImSpeicher = 32 << 20
+
 func handleBackupPost(w http.ResponseWriter, r *http.Request) {
+	// Erst hier, hinter der Anmeldung, darf eine Anfrage länger dauern. Einen
+	// ResponseWriter ohne Fristen (Tests) stört das nicht.
+	frist := time.Now().Add(backupUploadDauer)
+	verbindung := http.NewResponseController(w)
+	if err := errors.Join(verbindung.SetReadDeadline(frist), verbindung.SetWriteDeadline(frist)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		log.Printf("Frist für den Upload konnte nicht verlängert werden: %v", err)
+	}
+
+	// Größere Dateien landen in Zwischendateien statt im Speicher. Der Server
+	// räumt sie nur für die ursprüngliche Anfrage auf, RequireAuth reicht aber
+	// eine Kopie weiter.
+	err := r.ParseMultipartForm(maxUploadImSpeicher)
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	var zuGross *http.MaxBytesError
+	switch {
+	case errors.As(err, &zuGross):
+		http.Error(w, "Anfrage zu groß", http.StatusRequestEntityTooLarge)
+		return
+	case err != nil && !errors.Is(err, http.ErrNotMultipart):
+		log.Printf("ERROR: Upload auf der Backup-Seite: %v", err)
+		renderBackupPage(w, r, nil, "Die Datei wurde nicht vollständig übertragen. Bitte versuchen Sie es erneut.")
+		return
+	}
+
 	action := r.FormValue("action")
 
 	switch action {
@@ -101,11 +137,7 @@ func handleCSVExportAll(w http.ResponseWriter, r *http.Request) {
 
 	writeAudit(r, "CSV_EXPORT_KOMPLETT", "Vollständiger CSV-Export erstellt: "+fileName, nil, nil)
 
-	// Erste Datei zum Download anbieten (normalerweise wäre das ein ZIP)
-	filePath := filepath.Join("exports", fileName)
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename="+fileName)
-	http.ServeFile(w, r, filePath)
+	serveExport(w, r, fileName)
 }
 
 func handleCSVExportSingle(w http.ResponseWriter, r *http.Request) {
@@ -144,11 +176,7 @@ func handleCSVExportSingle(w http.ResponseWriter, r *http.Request) {
 	writeAudit(r, "CSV_EXPORT_"+tableName,
 		fmt.Sprintf("CSV-Export für %s erstellt: %s", tableName, fileName), nil, nil)
 
-	// Datei zum Download anbieten
-	filePath := filepath.Join("exports", fileName)
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename="+fileName)
-	http.ServeFile(w, r, filePath)
+	serveExport(w, r, fileName)
 }
 
 func handleCSVImport(w http.ResponseWriter, r *http.Request) {
@@ -208,7 +236,7 @@ func handleCSVImport(w http.ResponseWriter, r *http.Request) {
 		}, nil)
 
 	if report.ErrorRows > 0 {
-		renderBackupPage(w, r, report)
+		renderBackupPage(w, r, report, "")
 		return
 	}
 
@@ -221,7 +249,8 @@ func handleDatabaseBackup(w http.ResponseWriter, r *http.Request) {
 	// Bestehende Datenbank-Backup-Funktionalität
 	backupFile, err := models.CreateDatabaseBackup()
 	if err != nil {
-		http.Error(w, "Fehler beim Erstellen des Backups: "+err.Error(), http.StatusInternalServerError)
+		log.Printf("ERROR: Backup: %v", err)
+		renderBackupPage(w, r, nil, "Das Backup konnte nicht erstellt werden: "+err.Error())
 		return
 	}
 
@@ -233,127 +262,148 @@ func handleDatabaseBackup(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, "backups/"+backupFile)
 }
 
+// restoreWartezeit begrenzt, wie lange ein Restore auf laufende Anfragen wartet
+// und die Anwendung dabei neue abweist.
+var restoreWartezeit = 30 * time.Second
+
 func handleDatabaseRestore(w http.ResponseWriter, r *http.Request) {
-	file, fileHeader, err := r.FormFile("backup_file")
+	backup, name, err := verifyUploadedBackup(r)
 	if err != nil {
-		http.Error(w, "Fehler beim Datei-Upload: "+err.Error(), http.StatusBadRequest)
+		restoreFehlgeschlagen(w, r, name, err)
 		return
 	}
-	defer file.Close()
+	defer backup.Close()
 
-	if filepath.Ext(fileHeader.Filename) != ".kgbak" {
-		http.Redirect(w, r, "/admin/backup?error=ungueltiges_backup_format", http.StatusSeeOther)
+	err = middleware.RunExclusive(r.Context(), restoreWartezeit, func() error {
+		sicherung, err := models.RestoreEncryptedDatabaseBackup(backup)
+		if err != nil {
+			return err
+		}
+
+		// Die Sitzungen verweisen auf Konten der ersetzten Datenbank: unter
+		// derselben ID kann dort jemand anderes stehen, mit einer anderen Rolle.
+		services.GlobalAuth.InvalidateAllSessions()
+
+		// Ein Restore ersetzt die gesamte Datenbank samt Benutzertabelle - das ist
+		// der eingriffsstärkste Vorgang der Anwendung und gehört ins Protokoll. Der
+		// Akteur steht nur mit Namen darin, seine ID gilt in der neuen Datenbank nicht.
+		username := ""
+		if session := middleware.GetSessionFromContext(r.Context()); session != nil {
+			username = session.Username
+		}
+		writeAuditAs(r, nil, username, "BACKUP_WIEDERHERGESTELLT",
+			"Datenbank aus Backup "+name+" wiederhergestellt, bisheriger Stand gesichert in "+sicherung,
+			map[string]interface{}{"dateiname": name, "sicherheitskopie": sicherung}, nil)
+		return nil
+	})
+	if err != nil {
+		restoreFehlgeschlagen(w, r, name, err)
 		return
 	}
-
-	if err := os.MkdirAll("backups", 0755); err != nil {
-		http.Redirect(w, r, "/admin/backup?error=restore_failed", http.StatusSeeOther)
-		return
-	}
-
-	tmpPath := filepath.Join("backups", "upload_restore_tmp.kgbak")
-	if err := saveUploadedFile(tmpPath, file); err != nil {
-		http.Redirect(w, r, "/admin/backup?error=restore_failed", http.StatusSeeOther)
-		return
-	}
-	defer os.Remove(tmpPath)
-
-	if err := models.RestoreEncryptedDatabaseBackup(tmpPath); err != nil {
-		writeAudit(r, "BACKUP_RESTORE_FEHLGESCHLAGEN",
-			"Wiederherstellung aus "+fileHeader.Filename+" fehlgeschlagen: "+err.Error(),
-			map[string]interface{}{"dateiname": fileHeader.Filename}, nil)
-		http.Redirect(w, r, "/admin/backup?error=restore_failed", http.StatusSeeOther)
-		return
-	}
-
-	// Die Sitzungen verweisen auf Konten der ersetzten Datenbank: unter
-	// derselben ID kann dort jemand anderes stehen, mit einer anderen Rolle.
-	services.GlobalAuth.InvalidateAllSessions()
-
-	// Ein Restore ersetzt die gesamte Datenbank samt Benutzertabelle - das ist
-	// der eingriffsstärkste Vorgang der Anwendung und gehört ins Protokoll. Der
-	// Akteur steht nur mit Namen darin, seine ID gilt in der neuen Datenbank nicht.
-	username := ""
-	if session := middleware.GetSessionFromContext(r.Context()); session != nil {
-		username = session.Username
-	}
-	writeAuditAs(r, nil, username, "BACKUP_WIEDERHERGESTELLT",
-		"Datenbank aus Backup "+fileHeader.Filename+" wiederhergestellt",
-		map[string]interface{}{"dateiname": fileHeader.Filename, "dateigröße": fileHeader.Size}, nil)
 
 	middleware.ClearSessionCookie(w)
 	http.Redirect(w, r, "/login?message=restore", http.StatusSeeOther)
 }
 
+func restoreFehlgeschlagen(w http.ResponseWriter, r *http.Request, name string, err error) {
+	log.Printf("ERROR: Wiederherstellung aus %q: %v", name, err)
+	models.RecordFailedRestore(name, err)
+	writeAudit(r, "BACKUP_RESTORE_FEHLGESCHLAGEN",
+		"Wiederherstellung aus "+name+" fehlgeschlagen: "+err.Error(),
+		map[string]interface{}{"dateiname": name}, nil)
+	renderBackupPage(w, r, nil, "Die Datenbank wurde nicht wiederhergestellt. "+err.Error())
+}
+
 func handleBackupVerify(w http.ResponseWriter, r *http.Request) {
-	file, fileHeader, err := r.FormFile("backup_file")
+	report, name, err := verifyUploadedBackup(r)
 	if err != nil {
-		http.Error(w, "Fehler beim Datei-Upload: "+err.Error(), http.StatusBadRequest)
+		log.Printf("ERROR: Prüfung von Backup %q: %v", name, err)
+		writeAudit(r, "BACKUP_PRUEFUNG_FEHLGESCHLAGEN", "Prüfung von Backup "+name+" fehlgeschlagen: "+err.Error(), nil, nil)
+		renderBackupPage(w, r, nil, "Backup-Prüfung fehlgeschlagen. "+err.Error())
 		return
 	}
-	defer file.Close()
-
-	if filepath.Ext(fileHeader.Filename) != ".kgbak" {
-		http.Redirect(w, r, "/admin/backup?error=ungueltiges_backup_format", http.StatusSeeOther)
-		return
-	}
-
-	if err := os.MkdirAll("backups", 0755); err != nil {
-		http.Redirect(w, r, "/admin/backup?error=verify_failed", http.StatusSeeOther)
-		return
-	}
-
-	tmpPath := filepath.Join("backups", "upload_verify_tmp.kgbak")
-	if err := saveUploadedFile(tmpPath, file); err != nil {
-		http.Redirect(w, r, "/admin/backup?error=verify_failed", http.StatusSeeOther)
-		return
-	}
-	defer os.Remove(tmpPath)
-
-	report, err := models.VerifyEncryptedBackup(tmpPath)
-	if err != nil {
-		http.Redirect(w, r, "/admin/backup?error=verify_failed", http.StatusSeeOther)
-		return
-	}
+	report.Close()
 
 	writeAudit(r, "BACKUP_GEPRUEFT",
-		"Backup "+fileHeader.Filename+" geprüft: "+report.Details,
+		"Backup "+name+" geprüft: "+report.Details,
 		nil, map[string]interface{}{"pruefsumme": report.Checksum, "fingerprint": report.KeyFingerprint})
 
 	http.Redirect(w, r, "/admin/backup?success=verify&verify_info="+url.QueryEscape(report.Details), http.StatusSeeOther)
 }
 
-func saveUploadedFile(path string, file multipart.File) error {
-	out, err := os.Create(path)
+// verifyUploadedBackup entschlüsselt und prüft die hochgeladene Backup-Datei.
+// Der Fehlertext ist für die Oberfläche bestimmt.
+func verifyUploadedBackup(r *http.Request) (*models.BackupVerificationResult, string, error) {
+	file, fileHeader, err := r.FormFile("backup_file")
 	if err != nil {
-		return err
+		return nil, "(ohne Datei)", errors.New("Bitte wählen Sie eine Backup-Datei aus.")
 	}
-	defer out.Close()
+	defer file.Close()
 
-	if _, err := out.ReadFrom(file); err != nil {
-		return err
+	if filepath.Ext(fileHeader.Filename) != ".kgbak" {
+		return nil, fileHeader.Filename, errors.New("Backup-Dateien haben die Endung .kgbak.")
 	}
-	return nil
+	backup, err := models.VerifyEncryptedBackup(file, fileHeader.Size, fileHeader.Filename)
+	return backup, fileHeader.Filename, err
 }
 
-// AdminExportDownloadHandler liefert eine zuvor erstellte CSV-Export-Datei
+// serveExport liefert eine Datei aus dem exports/-Verzeichnis als Download aus.
+func serveExport(w http.ResponseWriter, r *http.Request, fileName string) {
+	contentType := "text/csv; charset=utf-8"
+	if filepath.Ext(fileName) == ".zip" {
+		contentType = "application/zip"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", "attachment; filename="+fileName)
+	http.ServeFile(w, r, filepath.Join("exports", fileName))
+}
+
+// AdminExportDownloadHandler liefert eine zuvor erstellte Export-Datei
 // aus dem exports/-Verzeichnis aus (nur Dateiname, kein Pfad-Traversal möglich).
 func AdminExportDownloadHandler(w http.ResponseWriter, r *http.Request) {
 	fileName := filepath.Base(mux.Vars(r)["filename"])
-	if fileName == "." || fileName == ".." || filepath.Ext(fileName) != ".csv" {
+	if ext := filepath.Ext(fileName); fileName == "." || fileName == ".." || ext != ".csv" && ext != ".zip" {
+		http.Error(w, "Ungültiger Dateiname", http.StatusBadRequest)
+		return
+	}
+
+	if _, err := os.Stat(filepath.Join("exports", fileName)); err != nil {
+		http.Error(w, "Export nicht gefunden", http.StatusNotFound)
+		return
+	}
+	serveExport(w, r, fileName)
+}
+
+// exportDateiname erlaubt genau die Namen, die der Export vergibt: keine
+// Verzeichnisse, keine weiteren Punkte.
+var exportDateiname = regexp.MustCompile(`^[A-Za-z0-9_-]+\.(csv|zip)$`)
+
+// AdminExportDeleteHandler löscht eine einzelne Export-Datei. Exporte enthalten
+// Pächterdaten im Klartext; automatisch gelöscht werden sie nicht.
+func AdminExportDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Nur POST erlaubt", http.StatusMethodNotAllowed)
+		return
+	}
+	fileName := mux.Vars(r)["filename"]
+	if !exportDateiname.MatchString(fileName) {
 		http.Error(w, "Ungültiger Dateiname", http.StatusBadRequest)
 		return
 	}
 
 	filePath := filepath.Join("exports", fileName)
-	if _, err := os.Stat(filePath); err != nil {
+	if info, err := os.Lstat(filePath); err != nil || !info.Mode().IsRegular() {
 		http.Error(w, "Export nicht gefunden", http.StatusNotFound)
 		return
 	}
+	if err := os.Remove(filePath); err != nil {
+		log.Printf("ERROR: Export %s: %v", fileName, err)
+		http.Error(w, "Der Export konnte nicht gelöscht werden", http.StatusInternalServerError)
+		return
+	}
 
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename="+fileName)
-	http.ServeFile(w, r, filePath)
+	writeAudit(r, "EXPORT_GELOESCHT", "Exportdatei gelöscht: "+fileName, nil, nil)
+	http.Redirect(w, r, "/admin/backup?success=export_geloescht", http.StatusSeeOther)
 }
 
 // AdminBackupDownloadHandler liefert eine zuvor erstellte verschlüsselte

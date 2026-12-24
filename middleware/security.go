@@ -10,8 +10,13 @@ const (
 	// maxRequestBody deckelt gewoehnliche Formular-Requests.
 	maxRequestBody = 4 << 20 // 4 MiB
 	// maxUploadBody gilt fuer die Routen, die Dateien entgegennehmen
-	// (CSV-Import, Backup-Restore und -Pruefung).
-	maxUploadBody = 64 << 20 // 64 MiB
+	// (CSV-Import, Backup-Restore und -Pruefung). Ein Backup ist durch die
+	// Base64-Kodierung ein Drittel groesser als die Datenbank; 256 MiB reichen
+	// also fuer 192 MiB. Mehr waere mit den in DOCKER_DEPLOYMENT.md empfohlenen
+	// 512 MB Arbeitsspeicher nicht zu verarbeiten: AES-GCM braucht die Datenbank
+	// einmal ganz im Speicher. Denselben Wert nennen SECURITY.md (nginx),
+	// DOCKER_DEPLOYMENT.md und templates/admin_backup.html.
+	maxUploadBody = 256 << 20 // 256 MiB
 )
 
 // uploadPaths sind die Routen, die per Multipart Dateien annehmen.

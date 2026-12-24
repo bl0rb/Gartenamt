@@ -138,7 +138,7 @@ process.on('unhandledRejection', e => result.errors.push(String(e)));
         getElementById: id => [...document.nachfahren()].find(e => e.id === id) || null,
         getElementsByClassName: () => [],
     });
-    const window = new Element('window');
+    const window = Object.assign(new Element('window'), { location: new URL(path, base) });
     const ctx = vm.createContext({
         document, window, console, URL, URLSearchParams,
         fetch: zaehlendesFetch,

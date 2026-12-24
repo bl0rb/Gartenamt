@@ -60,6 +60,11 @@ func decodeAblesung(r *http.Request) (*ablesungEingabe, error) {
 	return &e, nil
 }
 
+// ablesungText beschreibt eine Ablesung für das Audit-Log.
+func ablesungText(art string, parzelleID, monat, jahr int, verbrauch float64, einheit string, kosten float64) string {
+	return fmt.Sprintf("%seintrag %02d/%d für Parzelle %d (%v %s, %.2f €)", art, monat, jahr, parzelleID, verbrauch, einheit, kosten)
+}
+
 // WasserHandler lists and manages water records for a parzelle
 func WasserHandler(w http.ResponseWriter, r *http.Request) {
 	// Check admin privilege
@@ -103,6 +108,7 @@ func WasserHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		writeAudit(r, "WASSER_ANGELEGT", ablesungText("Wasser", w_record.ParzelleID, w_record.Monat, w_record.Jahr, w_record.Verbrauch, "m³", w_record.Kosten)+" angelegt", nil, w_record)
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
@@ -153,6 +159,7 @@ func StromHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		writeAudit(r, "STROM_ANGELEGT", ablesungText("Strom", s_record.ParzelleID, s_record.Monat, s_record.Jahr, s_record.Verbrauch, "kWh", s_record.Kosten)+" angelegt", nil, s_record)
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
@@ -174,10 +181,15 @@ func DeleteWasserHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := models.DeleteWasser(recordID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	record, err := models.GetWasserByID(recordID)
+	if err == nil {
+		err = models.DeleteWasser(recordID)
+	}
+	if err != nil {
+		httpLoeschfehler(w, r, err, "Dieser Wassereintrag ist nicht mehr vorhanden")
 		return
 	}
+	writeAudit(r, "WASSER_GELOESCHT", ablesungText("Wasser", record.ParzelleID, record.Monat, record.Jahr, record.Verbrauch, "m³", record.Kosten)+" gelöscht", record, nil)
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(`{"status": "deleted"}`))
@@ -197,10 +209,15 @@ func DeleteStromHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := models.DeleteStrom(recordID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	record, err := models.GetStromByID(recordID)
+	if err == nil {
+		err = models.DeleteStrom(recordID)
+	}
+	if err != nil {
+		httpLoeschfehler(w, r, err, "Dieser Stromeintrag ist nicht mehr vorhanden")
 		return
 	}
+	writeAudit(r, "STROM_GELOESCHT", ablesungText("Strom", record.ParzelleID, record.Monat, record.Jahr, record.Verbrauch, "kWh", record.Kosten)+" gelöscht", record, nil)
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(`{"status": "deleted"}`))
@@ -240,17 +257,42 @@ func OrganizationSettingsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		vorher, err := models.GetOrganizationSettings()
+		if err != nil {
+			httpLadefehler(w, r, err, "")
+			return
+		}
+		// Save leert die Passwortfelder.
+		smtpPasswortNeu, imapPasswortNeu := settings.SMTPPassword != "", settings.IMAPPassword != ""
 		if err := settings.Save(); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-
-		log.Printf("✅ Organization settings updated by admin")
+		auditEinstellungen(r, vorher, smtpPasswortNeu, imapPasswortNeu)
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(settings)
 	}
+}
+
+// auditEinstellungen protokolliert geänderte Vereins- und Maileinstellungen.
+// GetOrganizationSettings liefert keine Passwörter; festgehalten wird nur, ob
+// eines neu gesetzt wurde.
+func auditEinstellungen(r *http.Request, vorher *models.OrganizationSettings, smtpPasswortNeu, imapPasswortNeu bool) {
+	nachher, err := models.GetOrganizationSettings()
+	if err != nil {
+		log.Printf("ERROR: Einstellungen für das Audit-Log nicht lesbar: %v", err)
+	}
+	beschreibung := "Vereins- und Maileinstellungen gespeichert (" + auditAenderungen(vorher, nachher) + ")"
+	if smtpPasswortNeu {
+		beschreibung += ", SMTP-Passwort neu gesetzt"
+	}
+	if imapPasswortNeu {
+		beschreibung += ", IMAP-Passwort neu gesetzt"
+	}
+	writeAudit(r, "EINSTELLUNGEN_GEAENDERT", beschreibung, vorher, map[string]interface{}{
+		"einstellungen": nachher, "smtp_passwort_geaendert": smtpPasswortNeu, "imap_passwort_geaendert": imapPasswortNeu})
 }
 
 // InvoicePreviewHandler generates a preview of an invoice (for display before printing)

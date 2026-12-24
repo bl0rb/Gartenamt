@@ -267,7 +267,11 @@ func redirectToLogin(w http.ResponseWriter, r *http.Request) {
 // sessionUnverified beantwortet Anfragen, deren Sitzung sich wegen eines
 // Datenbankfehlers nicht prüfen lässt.
 func sessionUnverified(w http.ResponseWriter, r *http.Request) {
-	const message = "Ihre Anmeldung kann gerade nicht geprüft werden. Bitte versuchen Sie es gleich noch einmal."
+	unavailable(w, r, "Ihre Anmeldung kann gerade nicht geprüft werden. Bitte versuchen Sie es gleich noch einmal.")
+}
+
+// unavailable antwortet mit 503, je nach Anfrage als JSON oder als Seite.
+func unavailable(w http.ResponseWriter, r *http.Request, message string) {
 	if strings.Contains(r.Header.Get("Accept"), "application/json") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
