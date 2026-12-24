@@ -34,6 +34,7 @@ var migrations = []migration{
 	{Version: 3, Name: "users_must_change_password", Apply: migrateMustChangePassword},
 	{Version: 4, Name: "audit_log_description", Apply: migrateAuditLogDescription},
 	{Version: 5, Name: "null_text_columns", Apply: migrateNullTextColumns},
+	{Version: 6, Name: "email_logs_zeitraum", Apply: migrateEmailLogsZeitraum},
 }
 
 // applyPendingMigrations führt alle noch nicht angewendeten Migrationen aus.
@@ -436,6 +437,25 @@ func migrateNullTextColumns(tx *sql.Tx) error {
 			if _, err := tx.Exec(fmt.Sprintf(`UPDATE %s SET %s = '' WHERE %s IS NULL`, table.name, column, column)); err != nil {
 				return fmt.Errorf("NULL-Werte in %s.%s konnten nicht ersetzt werden: %w", table.name, column, err)
 			}
+		}
+	}
+	return nil
+}
+
+// migrateEmailLogsZeitraum ergänzt den Rechnungszeitraum im Mailverlauf, damit
+// bereits versendete Rechnungen vor einem erneuten Versand erkannt werden.
+// Vorhandene Einträge bleiben NULL: Ihr Zeitraum ist nicht überliefert.
+func migrateEmailLogsZeitraum(tx *sql.Tx) error {
+	for _, column := range []string{"monat", "jahr"} {
+		exists, err := columnExists(tx, "email_logs", column)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		if _, err := tx.Exec("ALTER TABLE email_logs ADD COLUMN " + column + " INTEGER"); err != nil {
+			return fmt.Errorf("spalte email_logs.%s konnte nicht ergänzt werden: %w", column, err)
 		}
 	}
 	return nil

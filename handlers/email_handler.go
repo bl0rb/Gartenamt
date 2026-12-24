@@ -1,13 +1,17 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	htmltemplate "html/template"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/bl0rb/gartenamt/middleware"
 	"github.com/bl0rb/gartenamt/models"
@@ -16,12 +20,25 @@ import (
 	"github.com/gorilla/mux"
 )
 
+// mailService versendet alle Mails der Anwendung.
+var mailService = services.NewEmailService()
+
+// versandLaeuft hält die Parzellen, an die gerade Unterlagen gehen. Ohne diese
+// Sperre fänden zwei gleichzeitige Anfragen beide noch keinen Eintrag im
+// Mailverlauf und würden dieselbe Rechnung doppelt versenden.
+var versandLaeuft sync.Map
+
+// statusAlreadySent steht nur in der Antwort, nicht im Mailverlauf: Es wurde
+// nichts gesendet, weil der Empfänger die Rechnung schon hat.
+const statusAlreadySent = "already_sent"
+
 type sendParzelleEmailRequest struct {
 	Month           int      `json:"month"`
 	Year            int      `json:"year"`
 	Subject         string   `json:"subject"`
 	Message         string   `json:"message"`
 	AttachmentTypes []string `json:"attachment_types"`
+	Resend          bool     `json:"resend"` // ausdrücklich bestätigter erneuter Versand
 }
 
 type sendParzelleInfoRequest struct {
@@ -30,12 +47,8 @@ type sendParzelleInfoRequest struct {
 }
 
 type bulkSendParzelleEmailRequest struct {
-	ParzelleIDs     []int    `json:"parzelle_ids"`
-	Month           int      `json:"month"`
-	Year            int      `json:"year"`
-	Subject         string   `json:"subject"`
-	Message         string   `json:"message"`
-	AttachmentTypes []string `json:"attachment_types"`
+	ParzelleIDs []int `json:"parzelle_ids"`
+	sendParzelleEmailRequest
 }
 
 type parzelleEmailResult struct {
@@ -43,6 +56,7 @@ type parzelleEmailResult struct {
 	Recipient  string `json:"recipient"`
 	Status     string `json:"status"`
 	Error      string `json:"error,omitempty"`
+	Warning    string `json:"warning,omitempty"`
 }
 
 func SendParzelleEmailHandler(w http.ResponseWriter, r *http.Request) {
@@ -64,10 +78,14 @@ func SendParzelleEmailHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := sendParzelleMail(parzelleID, request.Month, request.Year, request.Subject, request.Message, request.AttachmentTypes, currentUsername(r))
+	result := sendParzelleMail(r.Context(), parzelleID, request, currentUsername(r))
 	if result.Error != "" {
+		status := http.StatusBadRequest
+		if result.Status == statusAlreadySent {
+			status = http.StatusConflict
+		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
+		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(result)
 		return
 	}
@@ -91,7 +109,13 @@ func SendBulkParzelleEmailHandler(w http.ResponseWriter, r *http.Request) {
 	results := make([]parzelleEmailResult, 0, len(request.ParzelleIDs))
 	successCount := 0
 	for _, parzelleID := range request.ParzelleIDs {
-		result := sendParzelleMail(parzelleID, request.Month, request.Year, request.Subject, request.Message, request.AttachmentTypes, currentUsername(r))
+		// Hat der Browser abgebrochen, sieht niemand mehr die Ergebnisse. Die
+		// laufende Mail wird noch abgeschlossen, weitere gehen nicht hinaus.
+		if err := r.Context().Err(); err != nil {
+			log.Printf("Sammelversand nach %d von %d Parzellen abgebrochen: %v", len(results), len(request.ParzelleIDs), err)
+			return
+		}
+		result := sendParzelleMail(r.Context(), parzelleID, request.sendParzelleEmailRequest, currentUsername(r))
 		if result.Error == "" {
 			successCount++
 		}
@@ -134,7 +158,7 @@ func SendParzelleInfoMailHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := sendParzelleInfoMail(parzelleID, request.Subject, request.Message, currentUsername(r))
+	result := sendParzelleInfoMail(r.Context(), parzelleID, request.Subject, request.Message, currentUsername(r))
 	if result.Error != "" {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -172,110 +196,133 @@ func ParzelleEmailHistoryHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func sendParzelleMail(parzelleID, month, year int, subject, message string, attachmentTypes []string, createdBy string) parzelleEmailResult {
-	result := parzelleEmailResult{ParzelleID: parzelleID, Status: "failed"}
-
-	parzelle, err := models.GetParzelleByID(parzelleID)
-	if err != nil {
-		result.Error = "Parzelle nicht gefunden"
-		if lesefehler(err) != nil {
-			result.Error = "Parzelle konnte nicht geladen werden"
-			log.Printf("ERROR: Parzelle %d: %v", parzelleID, err)
-		}
+func sendParzelleMail(ctx context.Context, parzelleID int, request sendParzelleEmailRequest, createdBy string) parzelleEmailResult {
+	parzelle, result := loadMailParzelle(parzelleID)
+	if parzelle == nil {
 		return result
 	}
-	result.Recipient = parzelle.Email
+
+	request.AttachmentTypes = normalizeAttachmentTypes(request.AttachmentTypes)
+	entry := models.EmailLog{
+		ParzelleID:      parzelleID,
+		Subject:         request.Subject,
+		Message:         request.Message,
+		AttachmentTypes: strings.Join(request.AttachmentTypes, ","),
+		Monat:           request.Month,
+		Jahr:            request.Year,
+		CreatedBy:       createdBy,
+	}
 
 	if parzelle.Email == "" {
-		result.Error = "Keine E-Mail-Adresse für Parzelle hinterlegt"
-		_ = logEmail(parzelleID, "", subject, message, attachmentTypes, "failed", result.Error, createdBy)
-		return result
+		return result.finish(entry, errKeineMailadresse)
+	}
+	if len(request.AttachmentTypes) == 0 {
+		return result.finish(entry, fmt.Errorf("Keine Anhänge ausgewählt"))
 	}
 
-	attachmentTypes = normalizeAttachmentTypes(attachmentTypes)
-	if len(attachmentTypes) == 0 {
-		result.Error = "Keine Anhänge ausgewählt"
-		_ = logEmail(parzelleID, parzelle.Email, subject, message, attachmentTypes, "failed", result.Error, createdBy)
+	if _, laeuft := versandLaeuft.LoadOrStore(parzelleID, true); laeuft {
+		result.Error = "Ein Versand an diese Parzelle läuft bereits"
 		return result
+	}
+	defer versandLaeuft.Delete(parzelleID)
+
+	if !request.Resend {
+		treffer, err := bereitsVersendet(parzelleID, request)
+		if err != nil {
+			log.Printf("ERROR: Mailverlauf der Parzelle %d: %v", parzelleID, err)
+			return result.finish(entry, fmt.Errorf("Der Mailverlauf konnte nicht geprüft werden, es wurde nichts gesendet"))
+		}
+		if treffer != "" {
+			result.Status, result.Error = statusAlreadySent, treffer
+			return result
+		}
 	}
 
 	settings, err := models.GetOrganizationSettingsWithSecrets()
 	if err != nil {
-		result.Error = "Mail-Konfiguration konnte nicht geladen werden"
-		_ = logEmail(parzelleID, parzelle.Email, subject, message, attachmentTypes, "failed", result.Error, createdBy)
-		return result
+		return result.finish(entry, errMailKonfiguration)
 	}
 
-	attachments, attachmentLabels, err := buildAttachments(parzelleID, month, year, subject, message, attachmentTypes)
+	attachments, attachmentLabels, err := buildAttachments(parzelleID, request.Month, request.Year, request.Subject, request.Message, request.AttachmentTypes)
 	if err != nil {
-		result.Error = err.Error()
-		_ = logEmail(parzelleID, parzelle.Email, subject, message, attachmentTypes, "failed", result.Error, createdBy)
-		return result
+		return result.finish(entry, err)
 	}
 
-	htmlBody, textBody := buildMailBody(parzelle, settings, subject, message, month, year, attachmentLabels)
-	mailService := services.NewEmailService()
-	err = mailService.SendMail(settings, services.MailRequest{
+	htmlBody, textBody := buildMailBody(parzelle, settings, request.Subject, request.Message, request.Month, request.Year, attachmentLabels)
+	return result.finish(entry, mailService.SendMail(ctx, settings, services.MailRequest{
 		To:          []string{parzelle.Email},
-		Subject:     subject,
+		Subject:     request.Subject,
 		HTMLBody:    htmlBody,
 		TextBody:    textBody,
 		Attachments: attachments,
-	})
-	if err != nil {
-		result.Error = err.Error()
-		_ = logEmail(parzelleID, parzelle.Email, subject, message, attachmentTypes, "failed", result.Error, createdBy)
-		return result
-	}
-
-	result.Status = "sent"
-	_ = logEmail(parzelleID, parzelle.Email, subject, message, attachmentTypes, "sent", "", createdBy)
-	return result
+	}))
 }
 
-func sendParzelleInfoMail(parzelleID int, subject, message, createdBy string) parzelleEmailResult {
-	result := parzelleEmailResult{ParzelleID: parzelleID, Status: "failed"}
-
-	parzelle, err := models.GetParzelleByID(parzelleID)
-	if err != nil {
-		result.Error = "Parzelle nicht gefunden"
-		if lesefehler(err) != nil {
-			result.Error = "Parzelle konnte nicht geladen werden"
-			log.Printf("ERROR: Parzelle %d: %v", parzelleID, err)
-		}
+func sendParzelleInfoMail(ctx context.Context, parzelleID int, subject, message, createdBy string) parzelleEmailResult {
+	parzelle, result := loadMailParzelle(parzelleID)
+	if parzelle == nil {
 		return result
 	}
-	result.Recipient = parzelle.Email
+	entry := models.EmailLog{ParzelleID: parzelleID, Subject: subject, Message: message, CreatedBy: createdBy}
 
 	if parzelle.Email == "" {
-		result.Error = "Keine E-Mail-Adresse für Parzelle hinterlegt"
-		_ = logEmail(parzelleID, "", subject, message, []string{}, "failed", result.Error, createdBy)
-		return result
+		return result.finish(entry, errKeineMailadresse)
 	}
 
 	settings, err := models.GetOrganizationSettingsWithSecrets()
 	if err != nil {
-		result.Error = "Mail-Konfiguration konnte nicht geladen werden"
-		_ = logEmail(parzelleID, parzelle.Email, subject, message, []string{}, "failed", result.Error, createdBy)
-		return result
+		return result.finish(entry, errMailKonfiguration)
 	}
 
 	htmlBody, textBody := buildInfoMailBody(parzelle, settings, subject, message)
-	mailService := services.NewEmailService()
-	err = mailService.SendMail(settings, services.MailRequest{
+	return result.finish(entry, mailService.SendMail(ctx, settings, services.MailRequest{
 		To:       []string{parzelle.Email},
 		Subject:  subject,
 		HTMLBody: htmlBody,
 		TextBody: textBody,
-	})
+	}))
+}
+
+var (
+	errKeineMailadresse  = errors.New("Keine E-Mail-Adresse für Parzelle hinterlegt")
+	errMailKonfiguration = errors.New("Mail-Konfiguration konnte nicht geladen werden")
+)
+
+// loadMailParzelle lädt den Empfänger. Ohne Parzelle ist das Ergebnis bereits
+// die fertige Fehlermeldung.
+func loadMailParzelle(parzelleID int) (*models.Parzelle, parzelleEmailResult) {
+	result := parzelleEmailResult{ParzelleID: parzelleID, Status: models.EmailStatusFailed}
+	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
-		result.Error = err.Error()
-		_ = logEmail(parzelleID, parzelle.Email, subject, message, []string{}, "failed", result.Error, createdBy)
-		return result
+		result.Error = "Parzelle nicht gefunden"
+		if lesefehler(err) != nil {
+			result.Error = "Parzelle konnte nicht geladen werden"
+			log.Printf("ERROR: Parzelle %d: %v", parzelleID, err)
+		}
+		return nil, result
+	}
+	result.Recipient = parzelle.Email
+	return parzelle, result
+}
+
+// finish trägt den Ausgang eines Versands in Ergebnis und Mailverlauf ein.
+// Scheitert nur das Protokollieren, bleibt der Ausgang bestehen und die
+// Oberfläche bekommt eine Warnung.
+func (result parzelleEmailResult) finish(entry models.EmailLog, sendErr error) parzelleEmailResult {
+	switch {
+	case sendErr == nil:
+		result.Status = models.EmailStatusSent
+	case errors.Is(sendErr, services.ErrVersandUnbestaetigt):
+		result.Status, result.Error = models.EmailStatusUnconfirmed, sendErr.Error()
+	default:
+		result.Status, result.Error = models.EmailStatusFailed, sendErr.Error()
 	}
 
-	result.Status = "sent"
-	_ = logEmail(parzelleID, parzelle.Email, subject, message, []string{}, "sent", "", createdBy)
+	entry.Recipient, entry.Status, entry.ErrorMessage = result.Recipient, result.Status, result.Error
+	if err := entry.Save(); err != nil {
+		log.Printf("ERROR: Mailverlauf der Parzelle %d (%s): %v", result.ParzelleID, result.Status, err)
+		result.Warning = "Der Vorgang konnte nicht im Mailverlauf protokolliert werden."
+	}
 	return result
 }
 
@@ -423,24 +470,52 @@ func normalizeAttachmentTypes(values []string) []string {
 	return result
 }
 
+// bereitsVersendet prüft anhand des Mailverlaufs, ob die Parzelle eine der
+// angeforderten Rechnungen für den Zeitraum schon erhalten hat, und beschreibt
+// den Treffer für die Rückfrage. Ohne Rechnung im Anhang zählt nur eine
+// vollständig gleiche Mail - verschiedene Infos im selben Monat sind üblich.
+func bereitsVersendet(parzelleID int, request sendParzelleEmailRequest) (string, error) {
+	logs, err := models.GetVersendeteEmailLogs(parzelleID, request.Month, request.Year)
+	if err != nil {
+		return "", err
+	}
+
+	rechnungen := map[string]string{"wasser": "Wasserrechnung", "strom": "Stromrechnung"}
+	angefordert := make([]string, 0, len(rechnungen))
+	for _, attachmentType := range request.AttachmentTypes {
+		if rechnungen[attachmentType] != "" {
+			angefordert = append(angefordert, attachmentType)
+		}
+	}
+
+	for _, frueher := range logs {
+		doppelt := make([]string, 0, len(angefordert))
+		for _, attachmentType := range angefordert {
+			if slices.Contains(strings.Split(frueher.AttachmentTypes, ","), attachmentType) {
+				doppelt = append(doppelt, rechnungen[attachmentType])
+			}
+		}
+		if len(angefordert) == 0 && frueher.AttachmentTypes == strings.Join(request.AttachmentTypes, ",") &&
+			frueher.Subject == request.Subject && frueher.Message == request.Message {
+			doppelt = append(doppelt, "Dieselbe E-Mail")
+		}
+		if len(doppelt) == 0 {
+			continue
+		}
+		ausgang := "versendet"
+		if frueher.Status == models.EmailStatusUnconfirmed {
+			ausgang = "übertragen, aber vom Mailserver nicht bestätigt"
+		}
+		return fmt.Sprintf("%s für %02d/%d wurde bereits am %s an %s %s", strings.Join(doppelt, " und "),
+			request.Month, request.Year, frueher.CreatedAt.Local().Format("02.01.2006"), frueher.Recipient, ausgang), nil
+	}
+	return "", nil
+}
+
 func currentUsername(r *http.Request) string {
 	session := middleware.GetSessionFromContext(r.Context())
 	if session == nil {
 		return "system"
 	}
 	return session.Username
-}
-
-func logEmail(parzelleID int, recipient, subject, message string, attachmentTypes []string, status, errorMessage, createdBy string) error {
-	log := models.EmailLog{
-		ParzelleID:      parzelleID,
-		Recipient:       recipient,
-		Subject:         subject,
-		Message:         message,
-		AttachmentTypes: strings.Join(attachmentTypes, ","),
-		Status:          status,
-		ErrorMessage:    errorMessage,
-		CreatedBy:       createdBy,
-	}
-	return log.Save()
 }

@@ -65,15 +65,15 @@
                                         </div>
                                         <div class="col-6">
                                             <label for="wasser_jahr" class="form-label">Jahr</label>
-                                            <input type="number" id="wasser_jahr" class="form-control" min="2020" max="2099" required>
+                                            <input type="number" id="wasser_jahr" class="form-control" min="2000" max="2099" step="1" required>
                                         </div>
                                         <div class="col-6">
                                             <label for="wasser_verbrauch" class="form-label">Verbrauch (m³)</label>
-                                            <input type="number" id="wasser_verbrauch" class="form-control" step="0.01" required>
+                                            <input type="number" id="wasser_verbrauch" class="form-control" min="0" step="any" required>
                                         </div>
                                         <div class="col-6">
                                             <label for="wasser_kosten" class="form-label">Kosten (EUR)</label>
-                                            <input type="number" id="wasser_kosten" class="form-control" step="0.01" required>
+                                            <input type="number" id="wasser_kosten" class="form-control" min="0" step="0.01" required>
                                         </div>
                                         <div class="col-12">
                                             <label for="wasser_noten" class="form-label">Notizen</label>
@@ -114,15 +114,15 @@
                                         </div>
                                         <div class="col-6">
                                             <label for="strom_jahr" class="form-label">Jahr</label>
-                                            <input type="number" id="strom_jahr" class="form-control" min="2020" max="2099" required>
+                                            <input type="number" id="strom_jahr" class="form-control" min="2000" max="2099" step="1" required>
                                         </div>
                                         <div class="col-6">
                                             <label for="strom_verbrauch" class="form-label">Verbrauch (kWh)</label>
-                                            <input type="number" id="strom_verbrauch" class="form-control" step="0.01" required>
+                                            <input type="number" id="strom_verbrauch" class="form-control" min="0" step="any" required>
                                         </div>
                                         <div class="col-6">
                                             <label for="strom_kosten" class="form-label">Kosten (EUR)</label>
-                                            <input type="number" id="strom_kosten" class="form-control" step="0.01" required>
+                                            <input type="number" id="strom_kosten" class="form-control" min="0" step="0.01" required>
                                         </div>
                                         <div class="col-12">
                                             <label for="strom_noten" class="form-label">Notizen</label>
@@ -272,7 +272,7 @@
                             </div>
                         </div>
 
-                        <button type="button" class="btn btn-success" onclick="sendSingleEmail()">
+                        <button type="button" class="btn btn-success" id="sendSingleButton" onclick="sendSingleEmail()">
                             <i class="fas fa-paper-plane"></i> E-Mail an Parzelle senden
                         </button>
                     </div>
@@ -287,9 +287,10 @@
                             <label for="bulkParzelleSelect" class="form-label">Mehrere Parzellen auswählen</label>
                             <select id="bulkParzelleSelect" class="form-select" multiple size="8"></select>
                         </div>
-                        <button type="button" class="btn btn-outline-danger" onclick="sendBulkEmails()">
+                        <button type="button" class="btn btn-outline-danger" id="sendBulkButton" onclick="sendBulkEmails()">
                             <i class="fas fa-paper-plane"></i> Sammelversand starten
                         </button>
+                        <div id="bulkResult" class="mt-3"></div>
                     </div>
                 </div>
 
@@ -396,6 +397,11 @@
     }
 
     function saveWasser() {
+        // Der Knopf sendet das Formular nicht ab, daher hier ausdrücklich prüfen.
+        if (!document.getElementById('wasserForm').reportValidity()) {
+            return;
+        }
+
         const data = {
             monat: parseInt(document.getElementById('wasser_monat').value),
             jahr: parseInt(document.getElementById('wasser_jahr').value),
@@ -412,12 +418,18 @@
         .then(() => {
             showMessage(`Wassereintrag gespeichert`, 'success');
             document.getElementById('wasserForm').reset();
+            document.getElementById('wasser_jahr').value = data.jahr;
             loadParzelleUtilities();
         })
         .catch(e => showMessage(`Fehler: ${e.message}`, 'error'));
     }
 
     function saveStrom() {
+        // Der Knopf sendet das Formular nicht ab, daher hier ausdrücklich prüfen.
+        if (!document.getElementById('stromForm').reportValidity()) {
+            return;
+        }
+
         const data = {
             monat: parseInt(document.getElementById('strom_monat').value),
             jahr: parseInt(document.getElementById('strom_jahr').value),
@@ -434,6 +446,7 @@
         .then(() => {
             showMessage(`Stromeintrag gespeichert`, 'success');
             document.getElementById('stromForm').reset();
+            document.getElementById('strom_jahr').value = data.jahr;
             loadParzelleUtilities();
         })
         .catch(e => showMessage(`Fehler: ${e.message}`, 'error'));
@@ -595,57 +608,188 @@
         };
     }
 
-    function sendSingleEmail() {
+    // Während eines Versands sind alle Versandknöpfe gesperrt, sonst löst ein
+    // zweiter Klick denselben Versand noch einmal aus.
+    let versandLaeuft = false;
+
+    function setVersandLaeuft(laeuft) {
+        versandLaeuft = laeuft;
+        document.getElementById('sendSingleButton').disabled = laeuft;
+        document.getElementById('sendBulkButton').disabled = laeuft;
+    }
+
+    window.addEventListener('beforeunload', e => {
+        if (versandLaeuft) {
+            e.preventDefault();
+        }
+    });
+
+    async function sendSingleEmail() {
         const parzelleId = document.getElementById('invoiceParzelleSelect').value;
         const payload = getEmailPayload();
 
+        if (versandLaeuft) {
+            return;
+        }
         if (!parzelleId || !payload.month || !payload.year) {
             showMessage('Bitte wählen Sie Parzelle, Monat und Jahr aus', 'error');
             return;
         }
 
-        fetchJSON(`/parzellen/${parzelleId}/email/send`, {
+        const senden = resend => fetchJSON(`/parzellen/${parzelleId}/email/send`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        })
-        .then(data => {
-            showMessage(`E-Mail an ${data.recipient} gesendet`, 'success');
-        })
-        .catch(e => showMessage(e.message, 'error'));
+            body: JSON.stringify({ ...payload, resend })
+        });
+
+        setVersandLaeuft(true);
+        try {
+            const data = await senden(false).catch(e => {
+                if (e.data?.status !== 'already_sent') {
+                    throw e;
+                }
+                return confirm(`${e.message}. Trotzdem erneut senden?`) ? senden(true) : null;
+            });
+            if (data) {
+                showMessage(`E-Mail an ${data.recipient} gesendet.${data.warning ? ' ' + data.warning : ''}`, data.warning ? 'error' : 'success');
+            }
+        } catch (e) {
+            showMessage(e.message, 'error');
+        } finally {
+            setVersandLaeuft(false);
+        }
     }
 
+    // Der Sammelversand läuft in kleinen Paketen vom Browser aus. So bleibt jede
+    // Anfrage auch bei trägem Mailserver innerhalb der Antwortfrist des Servers,
+    // und der Fortschritt ist sichtbar.
+    const BULK_PAKET = 3;
+    let bulkVersand = null; // { payload, zeitraum, ergebnisse: Map(id -> { label, status, error, warning }) }
+    let bulkAnhalten = false;
+
     function sendBulkEmails() {
-        const selectedParzellen = Array.from(document.getElementById('bulkParzelleSelect').selectedOptions)
-            .map(option => parseInt(option.value, 10));
+        const parzellen = Array.from(document.getElementById('bulkParzelleSelect').selectedOptions)
+            .map(option => [parseInt(option.value, 10), { label: option.textContent, status: 'pending' }]);
         const payload = getEmailPayload();
 
-        if (!selectedParzellen.length || !payload.month || !payload.year) {
+        if (versandLaeuft) {
+            return;
+        }
+        if (!parzellen.length || !payload.month || !payload.year) {
             showMessage('Bitte wählen Sie mindestens eine Parzelle, Monat und Jahr aus', 'error');
             return;
         }
 
         const zeitraum = `${String(payload.month).padStart(2, '0')}/${payload.year}`;
-        if (!confirm(`E-Mails für ${zeitraum} an ${selectedParzellen.length} Parzelle(n) senden?`)) {
+        if (!confirm(`E-Mails für ${zeitraum} an ${parzellen.length} Parzelle(n) senden?`)) {
             return;
         }
 
-        fetchJSON('/abrechnung/emails/send-bulk', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                parzelle_ids: selectedParzellen,
-                month: payload.month,
-                year: payload.year,
-                subject: payload.subject,
-                message: payload.message,
-                attachment_types: payload.attachment_types
-            })
-        })
-        .then(data => {
-            showMessage(`${data.success_count} von ${data.total_count} E-Mails erfolgreich versendet`, 'success');
-        })
-        .catch(e => showMessage(`Fehler beim Sammelversand: ${e.message}`, 'error'));
+        bulkVersand = { payload, zeitraum, ergebnisse: new Map(parzellen) };
+        return runBulkVersand([...bulkVersand.ergebnisse.keys()], false);
+    }
+
+    function bulkIds(...status) {
+        return [...bulkVersand.ergebnisse].filter(([, e]) => status.includes(e.status)).map(([id]) => id);
+    }
+
+    // Wiederholt nur, was nicht hinausging, mit denselben Angaben wie im ersten Lauf.
+    function retryBulkEmails() {
+        const ids = bulkIds('failed', 'unknown', 'pending');
+        if (!versandLaeuft && ids.length && confirm(`Versand für ${bulkVersand.zeitraum} an ${ids.length} Parzelle(n) wiederholen?`)) {
+            return runBulkVersand(ids, false);
+        }
+    }
+
+    function resendBulkEmails() {
+        const ids = bulkIds('already_sent', 'unconfirmed');
+        if (!versandLaeuft && ids.length && confirm(`${ids.length} Parzelle(n) haben die Unterlagen für ${bulkVersand.zeitraum} bereits oder möglicherweise erhalten. Wirklich noch einmal senden?`)) {
+            return runBulkVersand(ids, true);
+        }
+    }
+
+    async function runBulkVersand(ids, resend) {
+        const { payload, ergebnisse } = bulkVersand;
+        const setze = (id, werte) => ergebnisse.set(id, { label: ergebnisse.get(id).label, ...werte });
+        ids.forEach(id => setze(id, { status: 'pending' }));
+
+        bulkAnhalten = false;
+        setVersandLaeuft(true);
+        try {
+            for (let i = 0; i < ids.length && !bulkAnhalten; i += BULK_PAKET) {
+                renderBulkVersand();
+                const paket = ids.slice(i, i + BULK_PAKET);
+                try {
+                    const data = await fetchJSON('/abrechnung/emails/send-bulk', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ ...payload, parzelle_ids: paket, resend })
+                    });
+                    data.results.forEach(r => setze(r.parzelle_id, r));
+                } catch (e) {
+                    // Was der Server von diesem Paket noch versendet hat, ist offen.
+                    // Beim Wiederholen erkennt er bereits versendete Rechnungen.
+                    paket.forEach(id => setze(id, { status: 'unknown', error: `Ergebnis unbekannt: ${e.message}` }));
+                    break;
+                }
+            }
+        } finally {
+            setVersandLaeuft(false);
+            renderBulkVersand();
+        }
+    }
+
+    const BULK_STATUS = {
+        sent: ['success', 'Gesendet'],
+        failed: ['danger', 'Fehlgeschlagen'],
+        unknown: ['danger', 'Unbekannt'],
+        unconfirmed: ['warning', 'Nicht bestätigt'],
+        already_sent: ['warning', 'Bereits versendet'],
+        pending: ['secondary', 'Nicht gesendet']
+    };
+
+    // Die Liste bleibt stehen, bis ein neuer Sammelversand beginnt.
+    function renderBulkVersand() {
+        const { zeitraum, ergebnisse } = bulkVersand;
+        const gesendet = bulkIds('sent').length;
+        const wiederholbar = bulkIds('failed', 'unknown', 'pending').length;
+        const erneut = bulkIds('already_sent', 'unconfirmed').length;
+
+        const rows = [...ergebnisse].map(([id, e]) => {
+            const [farbe, text] = versandLaeuft && e.status === 'pending' ? ['secondary', 'Wartet'] : BULK_STATUS[e.status] || BULK_STATUS.unknown;
+            return `
+                <tr>
+                    <td>${escapeHtml(e.label || `Parzelle ${id}`)}</td>
+                    <td><span class="badge bg-${farbe}">${text}</span></td>
+                    <td>${escapeHtml([e.error, e.warning].filter(Boolean).join(' – '))}</td>
+                </tr>
+            `;
+        }).join('');
+
+        let actions = '';
+        if (versandLaeuft) {
+            actions = '<button type="button" class="btn btn-outline-secondary btn-sm" onclick="bulkAnhalten = true; this.disabled = true;">Versand anhalten</button>';
+        } else {
+            if (wiederholbar) {
+                actions += `<button type="button" class="btn btn-outline-danger btn-sm" onclick="retryBulkEmails()">Fehlgeschlagene wiederholen (${wiederholbar})</button>`;
+            }
+            if (erneut) {
+                actions += `<button type="button" class="btn btn-outline-secondary btn-sm" onclick="resendBulkEmails()">Trotzdem erneut senden (${erneut})</button>`;
+            }
+        }
+
+        document.getElementById('bulkResult').innerHTML = `
+            <div role="status" class="alert alert-${versandLaeuft ? 'info' : gesendet === ergebnisse.size ? 'success' : 'warning'}">
+                ${versandLaeuft ? 'Versand läuft: ' : ''}${gesendet} von ${ergebnisse.size} E-Mails für ${escapeHtml(zeitraum)} versendet
+            </div>
+            <div class="d-flex flex-wrap gap-2 mb-3">${actions}</div>
+            <div class="table-responsive">
+                <table class="table table-sm mb-0">
+                    <thead><tr><th>Parzelle</th><th>Status</th><th>Hinweis</th></tr></thead>
+                    <tbody>${rows}</tbody>
+                </table>
+            </div>
+        `;
     }
 
     // Liefert HTML (Zeilenumbruch als <br>), daher jeder Wert maskiert.

@@ -25,8 +25,8 @@ Verwaltungssoftware für Kleingartenvereine: Parzellen, Pächter, Inspektionen, 
 - **Parzellenverwaltung** — Parzellen mit Pächterdaten anlegen, bearbeiten und verwalten
 - **Inspektionen** — Begehungsprotokolle mit Mängelerfassung (im Standard nach den Hamburger Richtlinien)
 - **Wertermittlung** — Wertermittlungsprotokolle mit PDF-Export (im Standard nach der Richtlinie des Landesbundes der Gartenfreunde in Hamburg e.V.)
-- **Abrechnung** — Wasser-/Stromzählerstände, Rechnungserstellung als PDF, Sammelexport
-- **E-Mail-Versand** — Rechnungen und Infos direkt an Pächter senden (SMTP)
+- **Abrechnung** — Wasser-/Stromzählerstände, Rechnungserstellung als PDF mit Rechnungsnummer und Bankverbindung, Sammelexport
+- **E-Mail-Versand** — Rechnungen und Infos direkt an Pächter senden (SMTP), Sammelversand mit Ergebnis je Parzelle und Schutz vor doppeltem Versand
 - **Benutzer & Rollen** — Rollenmodell (Admin, Vorstand, Kassenwart, Wertermittler, Benutzer) mit feingranularen Berechtigungen
 - **Backup** — verschlüsselte Datenbank-Backups mit Wiederherstellung, CSV-Export/-Import (exportierte Dateien lassen sich unverändert wieder importieren; Zeilen ohne ID legen neue Datensätze an, fehlerhafte Zeilen werden einzeln gemeldet und nicht übernommen)
 - **Audit-Log** — Nachverfolgung administrativer Aktionen sowie von Anmeldungen, Abmeldungen, Anmeldesperren und Passwortänderungen
@@ -78,7 +78,7 @@ Alle Einstellungen sind optional und werden über Umgebungsvariablen (oder eine 
 | `TLS_EXTRA_HOSTS` | Zusätzliche Hostnamen und IP-Adressen für das selbstsignierte Zertifikat (kommagetrennt) |
 | `TRUSTED_PROXY_IPS` | IPs vertrauenswürdiger Reverse-Proxys für die korrekte Client-IP in Audit-Log und Anmeldesperre (Beispiel in [SECURITY.md](SECURITY.md#betrieb-hinter-einem-reverse-proxy)) |
 
-SMTP-Zugangsdaten für den E-Mail-Versand werden in der App unter *Admin → Einstellungen* hinterlegt (verschlüsselt gespeichert).
+SMTP-Zugangsdaten für den E-Mail-Versand werden in der App unter *Admin → Einstellungen* hinterlegt (verschlüsselt gespeichert). Die Verbindung ist immer verschlüsselt: Bietet der Mailserver im Modus STARTTLS keine Verschlüsselung an, bricht der Versand mit einer Meldung ab.
 
 ## Wertermittlung nach LGH-Richtlinie
 

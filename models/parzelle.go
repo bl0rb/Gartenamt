@@ -24,6 +24,11 @@ type Parzelle struct {
 	ErstelltAm      time.Time  `json:"erstellt_am"`
 }
 
+// hasAddressFields meldet, ob mindestens eines der vier Adressfelder gefüllt ist.
+func (p *Parzelle) hasAddressFields() bool {
+	return strings.TrimSpace(p.PaechterStrasse+p.PaechterHausnr+p.PaechterPLZ+p.PaechterOrt) != ""
+}
+
 func (p *Parzelle) SyncInvoiceAddress() {
 	streetLine := strings.TrimSpace(strings.TrimSpace(p.PaechterStrasse) + " " + strings.TrimSpace(p.PaechterHausnr))
 	cityLine := strings.TrimSpace(strings.TrimSpace(p.PaechterPLZ) + " " + strings.TrimSpace(p.PaechterOrt))
@@ -43,6 +48,19 @@ func (p *Parzelle) SyncInvoiceAddress() {
 
 func (p *Parzelle) Save() error {
 	p.SyncInvoiceAddress()
+
+	// Wurden die Adressfelder geleert, war die Rechnungsadresse daraus
+	// abgeleitet und gehört womöglich zum Vorpächter. Waren sie schon vorher
+	// leer, ist sie eine alte Freitextadresse und bleibt stehen.
+	if p.ID != 0 && !p.hasAddressFields() && p.PaechterAdress != "" {
+		stored, err := GetParzelleByID(p.ID)
+		if err != nil {
+			return err
+		}
+		if stored.hasAddressFields() {
+			p.PaechterAdress = ""
+		}
+	}
 
 	if p.ID == 0 {
 		query := `INSERT INTO parzellen (nummer, groesse, verein, paechter_name, email, telefon, paechter_strasse, paechter_hausnr, paechter_plz, paechter_ort, paechter_adress, notizen, kuendigung_datum) 

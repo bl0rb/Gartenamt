@@ -415,7 +415,7 @@ function sendParzelleInfoMail(parzelleId) {
         return data;
     })
     .then(data => {
-        renderMailMessage(`Nachricht an ${data.recipient} gesendet.`, 'success');
+        renderMailMessage(`Nachricht an ${data.recipient} gesendet.${data.warning ? ' ' + data.warning : ''}`, data.warning ? 'error' : 'success');
         document.getElementById('infoMailBody').value = '';
         loadParzelleMailHistory(parzelleId);
     })

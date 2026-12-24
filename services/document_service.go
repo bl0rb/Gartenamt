@@ -71,7 +71,7 @@ func LoadInvoiceDocumentData(parzelleID, month, year int, invoiceType string) (*
 
 func GenerateInfoPDF(parzelle *models.Parzelle, org *models.OrganizationSettings, subject, message string) ([]byte, error) {
 	pdf := gofpdf.New("P", "mm", "A4", "")
-	tr := pdf.UnicodeTranslatorFromDescriptor("")
+	tr := PDFTranslator(pdf)
 	pdf.AddPage()
 
 	pdf.SetFont("Arial", "B", 16)
@@ -97,32 +97,59 @@ func GenerateInfoPDF(parzelle *models.Parzelle, org *models.OrganizationSettings
 	return buf.Bytes(), nil
 }
 
+// invoiceNumber leitet die Rechnungsnummer aus Parzelle, Jahr, Monat und Typ ab.
+// Ein erneuter Abruf derselben Rechnung ergibt dadurch dieselbe Nummer.
+func invoiceNumber(data *InvoiceDocumentData) string {
+	typ := map[string]string{"wasser": "W", "strom": "S", "both": "WS"}[data.Type]
+	return fmt.Sprintf("%s-%04d-%02d-%s", strings.TrimSpace(data.Parzelle.Nummer), data.Year, data.Month, typ)
+}
+
 func GenerateInvoicePDF(data *InvoiceDocumentData) ([]byte, error) {
 	pdf := gofpdf.New("P", "mm", "A4", "")
-	tr := pdf.UnicodeTranslatorFromDescriptor("")
+	tr := PDFTranslator(pdf)
 	pdf.AddPage()
+
+	// Zeilen brechen am Seitenrand um und entfallen, wenn der Wert nicht gepflegt ist.
+	zeile := func(label, wert string) {
+		if wert = strings.TrimSpace(wert); wert != "" {
+			pdf.MultiCell(190, 6, tr(label+wert), "", "L", false)
+		}
+	}
+	// Tabelle und Zahlungsblock sollen nicht über den Seitenumbruch zerfallen.
+	zusammenhalten := func(hoehe float64) {
+		_, seitenhoehe := pdf.GetPageSize()
+		_, _, _, unten := pdf.GetMargins()
+		if pdf.GetY()+hoehe > seitenhoehe-unten {
+			pdf.AddPage()
+		}
+	}
 
 	pdf.SetFont("Arial", "B", 16)
 	pdf.Cell(190, 10, tr("Rechnung"))
 	pdf.Ln(12)
 
 	pdf.SetFont("Arial", "", 11)
-	if data.Org != nil {
-		pdf.Cell(190, 6, tr(data.Org.Name))
-		pdf.Ln(6)
+	org := data.Org
+	if org == nil {
+		org = &models.OrganizationSettings{}
 	}
-	pdf.Cell(190, 6, tr(fmt.Sprintf("Parzelle: %s", data.Parzelle.Nummer)))
-	pdf.Ln(6)
-	pdf.Cell(190, 6, tr(fmt.Sprintf("Pächter: %s", data.Parzelle.PaechterName)))
-	pdf.Ln(6)
-	pdf.Cell(190, 6, tr(fmt.Sprintf("Zeitraum: %02d/%d", data.Month, data.Year)))
-	pdf.Ln(10)
+	zeile("", org.Name)
+	zeile("", formatAddress(org.Strasse, org.Hausnummer, org.PLZ, org.Ort))
+	zeile("Steuernummer: ", org.Steuernummer)
+	zeile("Registernummer: ", org.Registernummer)
+	pdf.Ln(4)
 
-	if address := formatParzelleAddress(data.Parzelle); address != "" {
-		pdf.MultiCell(190, 6, tr("Rechnungsadresse: "+address), "", "", false)
-		pdf.Ln(4)
-	}
+	zeile("Rechnungsnummer: ", invoiceNumber(data))
+	zeile("Ausstellungsdatum: ", data.Generated.Format("02.01.2006"))
+	zeile("Zeitraum: ", fmt.Sprintf("%02d/%d", data.Month, data.Year))
+	pdf.Ln(4)
 
+	zeile("Parzelle: ", data.Parzelle.Nummer)
+	zeile("Pächter: ", data.Parzelle.PaechterName)
+	zeile("Rechnungsadresse: ", formatParzelleAddress(data.Parzelle))
+	pdf.Ln(6)
+
+	zusammenhalten(4 * 8)
 	pdf.SetFont("Arial", "B", 12)
 	pdf.CellFormat(90, 8, tr("Position"), "1", 0, "", false, 0, "")
 	pdf.CellFormat(40, 8, tr("Verbrauch"), "1", 0, "", false, 0, "")
@@ -147,6 +174,22 @@ func GenerateInvoicePDF(data *InvoiceDocumentData) ([]byte, error) {
 	pdf.CellFormat(130, 8, tr("Gesamt"), "1", 0, "R", false, 0, "")
 	pdf.CellFormat(40, 8, tr(fmt.Sprintf("%.2f €", total)), "1", 1, "", false, 0, "")
 
+	if strings.TrimSpace(org.Kontoinhaber+org.IBAN+org.BIC) != "" {
+		pdf.SetFont("Arial", "", 11)
+		inhaber := pdf.SplitLines([]byte(tr("Kontoinhaber: "+org.Kontoinhaber)), 190)
+		pdf.Ln(8)
+		zusammenhalten(8 + float64(len(inhaber)+3)*6)
+
+		pdf.SetFont("Arial", "B", 12)
+		pdf.Cell(190, 8, tr("Zahlung per Überweisung"))
+		pdf.Ln(8)
+		pdf.SetFont("Arial", "", 11)
+		zeile("Kontoinhaber: ", org.Kontoinhaber)
+		zeile("IBAN: ", org.IBAN)
+		zeile("BIC: ", org.BIC)
+		zeile("Verwendungszweck: ", "Rechnung "+invoiceNumber(data))
+	}
+
 	var buf bytes.Buffer
 	if err := pdf.Output(&buf); err != nil {
 		return nil, err
@@ -167,7 +210,7 @@ func GenerateInspektionPDFBytes(id int) ([]byte, error) {
 	}
 
 	pdf := gofpdf.New("P", "mm", "A4", "")
-	tr := pdf.UnicodeTranslatorFromDescriptor("")
+	tr := PDFTranslator(pdf)
 	pdf.AddPage()
 	pdf.SetFont("Arial", "B", 16)
 	pdf.Cell(190, 10, tr("Inspektionsprotokoll"))
@@ -205,7 +248,7 @@ func GenerateWertermittlungPDFBytes(id int) ([]byte, error) {
 	}
 
 	pdf := gofpdf.New("P", "mm", "A4", "")
-	tr := pdf.UnicodeTranslatorFromDescriptor("")
+	tr := PDFTranslator(pdf)
 	pdf.AddPage()
 	pdf.SetFont("Arial", "B", 16)
 	pdf.Cell(190, 10, tr("Wertermittlungsprotokoll"))
@@ -239,17 +282,18 @@ func GenerateWertermittlungPDFBytes(id int) ([]byte, error) {
 }
 
 func formatParzelleAddress(parzelle *models.Parzelle) string {
-	streetLine := strings.TrimSpace(strings.TrimSpace(parzelle.PaechterStrasse) + " " + strings.TrimSpace(parzelle.PaechterHausnr))
-	cityLine := strings.TrimSpace(strings.TrimSpace(parzelle.PaechterPLZ) + " " + strings.TrimSpace(parzelle.PaechterOrt))
-	parts := make([]string, 0, 2)
-	if streetLine != "" {
-		parts = append(parts, streetLine)
-	}
-	if cityLine != "" {
-		parts = append(parts, cityLine)
-	}
-	if len(parts) > 0 {
-		return strings.Join(parts, ", ")
+	if address := formatAddress(parzelle.PaechterStrasse, parzelle.PaechterHausnr, parzelle.PaechterPLZ, parzelle.PaechterOrt); address != "" {
+		return address
 	}
 	return parzelle.PaechterAdress
+}
+
+func formatAddress(strasse, hausnr, plz, ort string) string {
+	parts := make([]string, 0, 2)
+	for _, line := range []string{strasse + " " + hausnr, plz + " " + ort} {
+		if line = strings.Join(strings.Fields(line), " "); line != "" {
+			parts = append(parts, line)
+		}
+	}
+	return strings.Join(parts, ", ")
 }

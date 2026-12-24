@@ -29,6 +29,37 @@ type invoiceHistoryEntry struct {
 	TotalKosten  float64 `json:"total_kosten"`
 }
 
+// ablesungEingabe ist der Körper einer neuen Ablesung. Zeiger unterscheiden
+// fehlende Werte von 0; eine mitgeschickte id wird nicht übernommen.
+type ablesungEingabe struct {
+	Monat     *int     `json:"monat"`
+	Jahr      *int     `json:"jahr"`
+	Verbrauch *float64 `json:"verbrauch"`
+	Kosten    *float64 `json:"kosten"`
+	Noten     string   `json:"noten"`
+}
+
+// decodeAblesung liest und prüft eine Ablesung. Der Fehlertext ist für die
+// Oberfläche bestimmt. NaN und Unendlich kann JSON nicht darstellen, zu große
+// Zahlen weist der Decoder ab.
+func decodeAblesung(r *http.Request) (*ablesungEingabe, error) {
+	var e ablesungEingabe
+	if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
+		return nil, fmt.Errorf("Die Ablesung enthält ungültige Werte.")
+	}
+	switch {
+	case e.Monat == nil || e.Jahr == nil || e.Verbrauch == nil || e.Kosten == nil:
+		return nil, fmt.Errorf("Bitte Monat, Jahr, Verbrauch und Kosten angeben.")
+	case *e.Monat < 1 || *e.Monat > 12:
+		return nil, fmt.Errorf("Der Monat muss zwischen 1 und 12 liegen.")
+	case *e.Jahr < 2000 || *e.Jahr > 2099:
+		return nil, fmt.Errorf("Das Jahr muss zwischen 2000 und 2099 liegen.")
+	case *e.Verbrauch < 0 || *e.Kosten < 0:
+		return nil, fmt.Errorf("Verbrauch und Kosten dürfen nicht negativ sein.")
+	}
+	return &e, nil
+}
+
 // WasserHandler lists and manages water records for a parzelle
 func WasserHandler(w http.ResponseWriter, r *http.Request) {
 	// Check admin privilege
@@ -56,13 +87,14 @@ func WasserHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(records)
 	} else if r.Method == "POST" {
 		// Add/update water record
-		var w_record models.Wasser
-		if err := json.NewDecoder(r.Body).Decode(&w_record); err != nil {
+		eingabe, err := decodeAblesung(r)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
-		w_record.ParzelleID = parzelleID
+		w_record := models.Wasser{ParzelleID: parzelleID, Monat: *eingabe.Monat, Jahr: *eingabe.Jahr,
+			Verbrauch: *eingabe.Verbrauch, Kosten: *eingabe.Kosten, Noten: eingabe.Noten}
 		if err := w_record.Save(); err != nil {
 			if isUniqueConstraintViolation(err) {
 				http.Error(w, fmt.Sprintf("Für %02d/%d ist bereits ein Wassereintrag erfasst. Bitte löschen Sie zuerst den vorhandenen Eintrag.", w_record.Monat, w_record.Jahr), http.StatusConflict)
@@ -105,13 +137,14 @@ func StromHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(records)
 	} else if r.Method == "POST" {
 		// Add/update electricity record
-		var s_record models.Strom
-		if err := json.NewDecoder(r.Body).Decode(&s_record); err != nil {
+		eingabe, err := decodeAblesung(r)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
-		s_record.ParzelleID = parzelleID
+		s_record := models.Strom{ParzelleID: parzelleID, Monat: *eingabe.Monat, Jahr: *eingabe.Jahr,
+			Verbrauch: *eingabe.Verbrauch, Kosten: *eingabe.Kosten, Noten: eingabe.Noten}
 		if err := s_record.Save(); err != nil {
 			if isUniqueConstraintViolation(err) {
 				http.Error(w, fmt.Sprintf("Für %02d/%d ist bereits ein Stromeintrag erfasst. Bitte löschen Sie zuerst den vorhandenen Eintrag.", s_record.Monat, s_record.Jahr), http.StatusConflict)
@@ -196,6 +229,14 @@ func OrganizationSettingsHandler(w http.ResponseWriter, r *http.Request) {
 		var settings models.OrganizationSettings
 		if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		switch mode := strings.ToLower(strings.TrimSpace(settings.SMTPTLSMode)); mode {
+		case "", "tls", "ssl", "starttls":
+			settings.SMTPTLSMode = models.NormalizeSMTPTLSMode(mode)
+		default:
+			http.Error(w, "Der Sicherheitsmodus muss TLS / SSL oder STARTTLS sein.", http.StatusBadRequest)
 			return
 		}
 

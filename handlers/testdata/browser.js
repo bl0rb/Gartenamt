@@ -37,6 +37,7 @@ class Element {
     scrollIntoView() {}
     focus() {}
     reset() {}
+    reportValidity() { return true; }
     remove() {}
 }
 

@@ -3,6 +3,7 @@ package models
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/bl0rb/gartenamt/securestore"
@@ -112,6 +113,17 @@ func GetOrganizationSettingsWithSecrets() (*OrganizationSettings, error) {
 	return getOrganizationSettings(true)
 }
 
+// NormalizeSMTPTLSMode bildet den Sicherheitsmodus auf "tls" (verschlüsselt ab
+// Verbindungsaufbau, auch leer oder "ssl") oder "starttls" ab. Unbekannte Werte
+// aus Altbeständen gelten als "starttls", damit nie unverschlüsselt gesendet wird.
+func NormalizeSMTPTLSMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "tls", "ssl":
+		return "tls"
+	}
+	return "starttls"
+}
+
 // SaveOrganizationSettings saves or updates the organization settings
 func (org *OrganizationSettings) Save() error {
 	// Check if settings exist
@@ -182,7 +194,9 @@ func (org *OrganizationSettings) Save() error {
 			org.SMTPFromAddr, org.SMTPFromName, org.SMTPTLSMode,
 			org.IMAPHost, org.IMAPPort, org.IMAPUsername, imapPasswordEnc, org.IMAPSecure,
 			org.Steuernummer, org.Registernummer, org.LogoPath, org.ID)
-		return err
+		if err != nil {
+			return err
+		}
 	}
 
 	org.SMTPPassword = ""
