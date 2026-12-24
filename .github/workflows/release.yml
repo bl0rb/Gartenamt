@@ -116,6 +116,7 @@ jobs:
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp gartenamt "$APP/Contents/MacOS/gartenamt"
           cp packaging/macos/icon.icns "$APP/Contents/Resources/icon.icns"
+          cp THIRD_PARTY_LICENSES "$APP/Contents/Resources/THIRD_PARTY_LICENSES.txt"
           sed "s/__APP_VERSION__/${VERSION}/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
           # Ad-hoc-Signatur (Pflicht auf Apple Silicon; lipo invalidiert die Build-Signatur)
           codesign --force --deep -s - "$APP"
@@ -199,6 +200,11 @@ jobs:
           # Nur die Binaries, nicht die Build-Protokolle der Docker-Jobs
           pattern: '{windows-amd64,linux-amd64,macos-universal}'
           merge-multiple: true
+
+      # Die Binaries für Windows und Linux sind einzelne Dateien, ihre
+      # Lizenzhinweise liegen deshalb daneben.
+      - name: Lizenzhinweise beilegen
+        run: cp THIRD_PARTY_LICENSES "gartenamt-${GITHUB_REF_NAME#v}-third-party-licenses.txt"
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
