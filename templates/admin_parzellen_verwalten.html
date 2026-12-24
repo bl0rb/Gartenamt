@@ -86,7 +86,7 @@
                                 </td>
                                 <td>
                                     {{if .GesamtWert}}
-                                        {{if gt .GesamtWert 0}}
+                                        {{if gt .GesamtWert 0.0}}
                                             <strong>{{printf "%.2f" .GesamtWert}} €</strong>
                                         {{else}}
                                             <span class="text-muted">0,00 €</span>

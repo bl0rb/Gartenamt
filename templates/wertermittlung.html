@@ -18,7 +18,7 @@
             Im Standard gelten die Hamburger Richtlinien des Landesbundes der Gartenfreunde in Hamburg e.V.
         </div>
 
-        <form method="POST" class="needs-validation" novalidate>
+        <form method="POST" id="wertermittlungForm" class="needs-validation" novalidate>
 
             <!-- Wizard-Fortschrittsleiste: nummerierte Schritte, nur besuchte/gültige
                  Schritte sind per Klick/Tastatur anspringbar (siehe stepperClick unten). -->
@@ -909,7 +909,7 @@ function fuegeObstEintragHinzu() {
     let optionen = '<option value="">-- Obstart wählen --</option>';
     obstArten.forEach(art => {
         const info = obstPreisTabelle[art];
-        optionen += `<option value="${art}">${art} (${info.standardpreis.toFixed(2)} €/${info.einheit})</option>`;
+        optionen += `<option value="${escapeHtml(art)}">${escapeHtml(art)} (${info.standardpreis.toFixed(2)} €/${escapeHtml(info.einheit)})</option>`;
     });
 
     // Rest der Funktion bleibt gleich...
@@ -1243,7 +1243,7 @@ document.getElementById('laube_vorhanden').addEventListener('change', function()
     document.getElementById(id).addEventListener('change', updateLaubeBerechnung);
 });
 
-document.querySelector('form').addEventListener('submit', function(e) {
+document.getElementById('wertermittlungForm').addEventListener('submit', function(e) {
     // Preistabellen müssen geladen sein - der Speichern-Button ist zwar bereits
     // deaktiviert, dies ist die serverseitig unabhängige zweite Absicherung.
     if (!preiseGeladen) {
@@ -1572,8 +1572,8 @@ function wizardSync() {
     updateStepValidity();
 }
 
-document.querySelector('form').addEventListener('input', wizardSync);
-document.querySelector('form').addEventListener('change', wizardSync);
+document.getElementById('wertermittlungForm').addEventListener('input', wizardSync);
+document.getElementById('wertermittlungForm').addEventListener('change', wizardSync);
 
 // buildZusammenfassung befüllt die kompakte Eingabe-Übersicht in Schritt 4,
 // damit vor dem Speichern nicht durch alle Schritte zurückgeblättert werden muss.

@@ -86,10 +86,13 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
 		"Title":       "Anmeldung",
 		"RedirectURL": redirectURL,
 	}
+	if r.URL.Query().Get("message") == "logout" {
+		data["message"] = "logout"
+	}
 	addInitialCredentials(data)
 
 	tmpl := template.Must(LoadTemplate("templates/login.html"))
-	tmpl.Execute(w, data)
+	renderTemplate(w, r, tmpl, data)
 }
 
 // safeRedirectPath laesst als Weiterleitungsziel nur anwendungsinterne Pfade
@@ -176,7 +179,7 @@ func ProfileHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/profile.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":   "Profil",
 		"User":    user,
 		"Success": successMsg,
@@ -417,7 +420,7 @@ func AdminUserEditHandler(w http.ResponseWriter, r *http.Request) {
 
 	// GET request - show edit form
 	tmpl := template.Must(LoadTemplateWithFuncs(adminUsersTemplateFuncMap(), "templates/layout.html", "templates/admin_user_edit.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Benutzer bearbeiten",
 		"User":              user,
 		"RoleOptions":       models.GetAllRoles(),
@@ -504,7 +507,7 @@ func AdminUsersHandlerEnhanced(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplateWithFuncs(adminUsersTemplateFuncMap(), "templates/layout.html", "templates/admin_users.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Benutzerverwaltung",
 		"Users":             users,
 		"ActiveSessions":    activeSessions,
@@ -526,13 +529,13 @@ func showLoginWithError(w http.ResponseWriter, r *http.Request, errorMsg, redire
 	addInitialCredentials(data)
 
 	tmpl := template.Must(LoadTemplate("templates/login.html"))
-	tmpl.Execute(w, data)
+	renderTemplate(w, r, tmpl, data)
 }
 
 func showProfileWithError(w http.ResponseWriter, r *http.Request, errorMsg string, session *services.Session) {
 	user, _ := models.GetUserByID(session.UserID)
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/profile.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title": "Profil",
 		"User":  user,
 		"Error": errorMsg,
@@ -541,7 +544,7 @@ func showProfileWithError(w http.ResponseWriter, r *http.Request, errorMsg strin
 
 func showUserEditWithError(w http.ResponseWriter, r *http.Request, user *models.User, errorMsg string) {
 	tmpl := template.Must(LoadTemplateWithFuncs(adminUsersTemplateFuncMap(), "templates/layout.html", "templates/admin_user_edit.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Benutzer bearbeiten",
 		"User":              user,
 		"Error":             errorMsg,
@@ -555,7 +558,7 @@ func showUsersListWithError(w http.ResponseWriter, r *http.Request, errorMsg str
 	activeSessions := services.GlobalAuth.GetActiveSessions()
 
 	tmpl := template.Must(LoadTemplateWithFuncs(adminUsersTemplateFuncMap(), "templates/layout.html", "templates/admin_users.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Benutzerverwaltung",
 		"Users":             users,
 		"ActiveSessions":    activeSessions,

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"html/template"
@@ -49,13 +50,19 @@ func RenderErrorPage(w http.ResponseWriter, r *http.Request, status int, title, 
 		return
 	}
 
-	w.WriteHeader(status)
-	_ = tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	// Nicht über renderTemplate: das greift im Fehlerfall selbst hierauf zurück.
+	var page bytes.Buffer
+	if err := tmpl.Execute(&page, AddSessionToData(r, map[string]interface{}{
 		"Title":    title,
 		"ErrTitle": title,
 		"Message":  message,
 		"BackURL":  backURL,
-	}))
+	})); err != nil {
+		log.Printf("ERROR: Fehlerseite für %q konnte nicht gerendert werden: %v", r.URL.Path, err)
+		http.Error(w, message, status)
+		return
+	}
+	writePage(w, status, &page)
 }
 
 // lesefehler unterscheidet "nicht vorhanden" (sql.ErrNoRows, kein Fehler) von
@@ -195,7 +202,7 @@ func renderParzelleForm(w http.ResponseWriter, r *http.Request, title string, pa
 		log.Printf("ERROR: Vereinsname konnte nicht geladen werden: %v", err)
 	}
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/parzelle_neu.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             title,
 		"Parzelle":          parzelle,
 		"IsEdit":            isEdit,
@@ -243,7 +250,7 @@ func ParzellenListHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/parzellen.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":                      "Parzellen",
 		"Parzellen":                  parzellen,
 		"ParzellenBasePath":          parzellenBasePath(r),
@@ -388,7 +395,7 @@ func ParzelleDetailHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplateWithFuncs(funcMap, "templates/layout.html", "templates/parzelle_detail.html"))
-	err = tmpl.ExecuteTemplate(w, "layout.html", AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":                "Parzelle " + parzelle.Nummer,
 		"Parzelle":             parzelle,
 		"Inspektion":           inspektion,
@@ -398,9 +405,4 @@ func ParzelleDetailHandler(w http.ResponseWriter, r *http.Request) {
 		"LetzterStrom":         letzterStrom,
 		"ParzellenBasePath":    parzellenBasePath(r),
 	}))
-
-	if err != nil {
-		RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Die Seite konnte nicht dargestellt werden.", parzellenBasePath(r))
-		return
-	}
 }

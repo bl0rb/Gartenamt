@@ -140,7 +140,7 @@ Was fest eingebaut ist:
 | Anmeldung | Sperre nach 5 Fehlversuchen je Konto und 50 je IP, gleiche Antwortzeit für bekannte und unbekannte Konten |
 | Rollen | Benutzerverwaltung, Backup, Audit-Log und Einstellungen nur für Admin und Vorstand; niemand vergibt eine Rolle über der eigenen |
 | HTTP | CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, HSTS im Server-Modus, `no-store` außerhalb von `/static/` |
-| Daten | Backups und SMTP-Passwörter mit AES-256-GCM, parametrisierte SQL-Abfragen, automatisches Escaping in allen Templates |
+| Daten | Backups und SMTP-Passwörter mit AES-256-GCM, parametrisierte SQL-Abfragen, automatisches Escaping in allen Templates, Maskierung per Browser-Skript nachgeladener Werte |
 | Betrieb | Container als UID/GID 10001 ohne zusätzliche Kernel-Rechte, Server-Timeouts, Größenlimits für Anfragen |
 
 **Prüfstand:** Der Code wurde von **Claude Opus 5** einem Sicherheitsaudit und anschließend einem Penetrationstest gegen eine laufende Instanz unterzogen (Autorisierungsmatrix über alle Routen und Rollen, Injection, XSS, Pfad-Traversal, CSRF, Sitzungsangriffe, Uploads und Geschäftslogik). 23 der 24 Befunde sind behoben und in v1.1.1 veröffentlicht.

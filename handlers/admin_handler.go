@@ -34,7 +34,7 @@ func AdminDashboardHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/dashboard.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":              "Dashboard",
 		"Stats":              stats,
 		"Handlungsbedarf":    handlungsbedarf,
@@ -45,7 +45,7 @@ func AdminDashboardHandler(w http.ResponseWriter, r *http.Request) {
 // AdminVerwaltungHandler shows central organization and mail server settings.
 func AdminVerwaltungHandler(w http.ResponseWriter, r *http.Request) {
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_verwaltung.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title": "Vereins- und Maileinstellungen",
 	}))
 }
@@ -70,7 +70,7 @@ func AdminObstartenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_obstarten.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":     "Obstarten verwalten",
 		"Obstarten": obstarten,
 	}))
@@ -96,7 +96,7 @@ func AdminZieranpflanzungenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_zieranpflanzungen.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Zieranpflanzungen verwalten",
 		"Zieranpflanzungen": zieranpflanzungen,
 	}))
@@ -240,7 +240,7 @@ func AdminBauindexHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_bauindex.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Bauindex verwalten",
 		"BauindexEintraege": bauindexEintraege,
 	}))

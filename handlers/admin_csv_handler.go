@@ -41,7 +41,7 @@ func renderBackupPage(w http.ResponseWriter, r *http.Request, importReport *serv
 	backupFiles := listFileNames("backups/*.kgbak")
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_backup.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":        "Backup & CSV Export/Import",
 		"ExportFiles":  exportFiles,
 		"BackupFiles":  backupFiles,

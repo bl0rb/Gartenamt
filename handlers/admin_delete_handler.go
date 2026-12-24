@@ -26,17 +26,10 @@ func AdminParzellenVerwaltungHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_parzellen_verwalten.html"))
-	err = tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":     "Parzellenstruktur",
 		"Parzellen": parzellen,
 	}))
-
-	if err != nil {
-		log.Printf("ERROR: Template-Ausführung fehlgeschlagen: %v", err)
-		http.Error(w, "Template-Fehler: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
 }
 
 func AdminProtokollVerwaltungHandler(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +56,7 @@ func AdminProtokollVerwaltungHandler(w http.ResponseWriter, r *http.Request) {
 		"Inspektionen":     inspektionen,
 		"Wertermittlungen": wertermittlungen,
 	}
-	tmpl.Execute(w, AddSessionToData(r, data))
+	renderTemplate(w, r, tmpl, AddSessionToData(r, data))
 }
 
 // AdminInspektionLoeschenHandler - Einzelne Inspektion löschen
@@ -183,7 +176,7 @@ func AdminAuditLogHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_audit_log.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":     "Audit-Log",
 		"AuditLogs": auditLogs,
 		"Limit":     limit,
@@ -251,7 +244,7 @@ func AdminSystemInfoHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplateWithFuncs(funcMap, "templates/layout.html", "templates/admin_system_info.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":          "System-Information",
 		"SystemInfo":     systemInfo,
 		"AppMeta":        appMeta,

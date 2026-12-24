@@ -403,20 +403,13 @@ func handleWertermittlungGet(w http.ResponseWriter, r *http.Request, parzelle *m
 		return
 	}
 
-	data := map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Wertermittlung - Parzelle " + parzelle.Nummer,
 		"Parzelle":          parzelle,
 		"Wertermittlung":    wertermittlung,
 		"BauindexTabelle":   models.BauindexTabelle,
 		"ParzellenBasePath": parzellenBasePath(r),
-	}
-
-	err = tmpl.ExecuteTemplate(w, "layout.html", data)
-	if err != nil {
-		log.Printf("Template Execute Error: %v", err)
-		http.Error(w, "Template-Rendering-Fehler: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
+	}))
 }
 
 // renderWertermittlungFehler zeigt das Wertermittlung-Formular nach einem
@@ -440,18 +433,14 @@ func renderWertermittlungFehler(w http.ResponseWriter, r *http.Request, parzelle
 		return
 	}
 
-	data := map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Wertermittlung - Parzelle " + parzelle.Nummer,
 		"Parzelle":          parzelle,
 		"Wertermittlung":    wertermittlung,
 		"BauindexTabelle":   models.BauindexTabelle,
 		"ParzellenBasePath": parzellenBasePath(r),
 		"Error":             "Die Wertermittlung konnte nicht gespeichert werden: " + formErr.Error(),
-	}
-
-	if execErr := tmpl.ExecuteTemplate(w, "layout.html", data); execErr != nil {
-		log.Printf("Template Execute Error: %v", execErr)
-	}
+	}))
 }
 
 // wertermittlungFromForm rekonstruiert eine Wertermittlung best-effort aus

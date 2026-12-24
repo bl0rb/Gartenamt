@@ -393,10 +393,6 @@ function renderMailMessage(msg, type) {
     }, 5000);
 }
 
-function escapeHtml(v) {
-    return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
 function sendParzelleInfoMail(parzelleId) {
     const subject = document.getElementById('infoMailSubject').value.trim();
     const message = document.getElementById('infoMailBody').value.trim();

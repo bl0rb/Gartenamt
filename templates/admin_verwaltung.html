@@ -487,8 +487,11 @@
 <script>
     function showMessage(msg, type) {
         const msgEl = document.getElementById('message');
-        msgEl.innerHTML = `<div class="${type}-message">${msg}</div>`;
-        setTimeout(() => msgEl.innerHTML = '', 5000);
+        const box = document.createElement('div');
+        box.className = `${type}-message`;
+        box.textContent = msg;
+        msgEl.replaceChildren(box);
+        setTimeout(() => msgEl.replaceChildren(), 5000);
     }
 
     // Erst nach erfolgreichem Laden darf gespeichert werden - ein leer
@@ -496,13 +499,7 @@
     let settingsLoaded = false;
 
     window.addEventListener('load', () => {
-        fetch('/admin/organization-settings')
-            .then(r => {
-                if (!r.ok) {
-                    throw new Error(`Server meldet Status ${r.status}`);
-                }
-                return r.json();
-            })
+        fetchJSON('/admin/organization-settings')
             .then(org => {
                 settingsLoaded = true;
                 if (!org || !org.id) {
@@ -537,7 +534,7 @@
                 document.getElementById('logo_path').value = org.logo_path || '';
             })
             .catch(e => {
-                showMessage(`Fehler beim Laden der Organisationsdaten: ${e}`, 'error');
+                showMessage(`Fehler beim Laden der Organisationsdaten: ${e.message}`, 'error');
             });
 
         document.querySelectorAll('.settings-nav .button').forEach(button => {
@@ -597,23 +594,17 @@
             logo_path: document.getElementById('logo_path').value
         };
 
-        fetch('/admin/organization-settings', {
+        fetchJSON('/admin/organization-settings', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(org)
-        })
-        .then(r => {
-            if (!r.ok) {
-                throw new Error(`Server meldet Status ${r.status}`);
-            }
-            return r.json();
         })
         .then(() => {
             showMessage('Organisationsdaten gespeichert', 'success');
             document.getElementById('smtp_password').value = '';
             document.getElementById('imap_password').value = '';
         })
-        .catch(e => showMessage(`Fehler: ${e}`, 'error'));
+        .catch(e => showMessage(`Fehler: ${e.message}`, 'error'));
     });
 </script>
 {{end}}

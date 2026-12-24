@@ -187,7 +187,7 @@
 
                             <div class="col-md-4">
                                 <label for="invoiceYear" class="form-label">Jahr</label>
-                                <input type="number" id="invoiceYear" class="form-control" min="2020" max="2099" value="2026" required>
+                                <input type="number" id="invoiceYear" class="form-control" min="2020" max="2099" required>
                             </div>
 
                             <div class="col-md-4">
@@ -313,6 +313,7 @@
     const today = new Date();
     document.getElementById('wasser_jahr').value = today.getFullYear();
     document.getElementById('strom_jahr').value = today.getFullYear();
+    document.getElementById('invoiceYear').value = today.getFullYear();
 
     document.getElementById('utilities-tab').addEventListener('shown.bs.tab', () => {
         if (!currentParzelleId) {
@@ -326,8 +327,7 @@
     function loadParzelleOptions(forInvoices = false) {
         const selectId = forInvoices ? 'invoiceParzelleSelect' : 'parzelleSelect';
         // Load parzellen from API
-        fetch('/api/parzellen')
-            .then(r => r.json())
+        fetchJSON('/api/parzellen')
             .then(parzellen => {
                 const select = document.getElementById(selectId);
                 select.innerHTML = '<option value="">-- Wählen Sie eine Parzelle --</option>';
@@ -354,7 +354,7 @@
                     loadInvoiceHistory();
                 }
             })
-            .catch(e => showMessage(`Fehler beim Laden der Parzellen: ${e}`, 'error'));
+            .catch(e => showMessage(`Fehler beim Laden der Parzellen: ${e.message}`, 'error'));
     }
 
     function loadParzelleUtilities() {
@@ -369,8 +369,7 @@
         document.getElementById('utilitiesContent').style.display = 'block';
 
         // Load Wasser records
-        fetch(`/parzellen/${currentParzelleId}/wasser`)
-            .then(r => r.json())
+        fetchJSON(`/parzellen/${currentParzelleId}/wasser`)
             .then(records => {
                 const html = records && records.length ? records.map(r =>
                     `<div class="list-group-item d-flex justify-content-between align-items-center">
@@ -379,11 +378,11 @@
                     </div>`
                 ).join('') : '<div class="text-center py-3"><i class="fas fa-tint fa-2x text-muted mb-2"></i><p class="text-muted mb-0">Noch keine Wassereinträge vorhanden</p></div>';
                 document.getElementById('wasserList').innerHTML = html;
-            });
+            })
+            .catch(e => showMessage(`Fehler beim Laden der Wassereinträge: ${e.message}`, 'error'));
 
         // Load Strom records
-        fetch(`/parzellen/${currentParzelleId}/strom`)
-            .then(r => r.json())
+        fetchJSON(`/parzellen/${currentParzelleId}/strom`)
             .then(records => {
                 const html = records && records.length ? records.map(r =>
                     `<div class="list-group-item d-flex justify-content-between align-items-center">
@@ -392,7 +391,8 @@
                     </div>`
                 ).join('') : '<div class="text-center py-3"><i class="fas fa-bolt fa-2x text-muted mb-2"></i><p class="text-muted mb-0">Noch keine Stromeinträge vorhanden</p></div>';
                 document.getElementById('stromList').innerHTML = html;
-            });
+            })
+            .catch(e => showMessage(`Fehler beim Laden der Stromeinträge: ${e.message}`, 'error'));
     }
 
     function saveWasser() {
@@ -404,18 +404,17 @@
             noten: document.getElementById('wasser_noten').value
         };
 
-        fetch(`/parzellen/${currentParzelleId}/wasser`, {
+        fetchJSON(`/parzellen/${currentParzelleId}/wasser`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         })
-        .then(r => r.json())
-        .then(result => {
+        .then(() => {
             showMessage(`Wassereintrag gespeichert`, 'success');
             document.getElementById('wasserForm').reset();
             loadParzelleUtilities();
         })
-        .catch(e => showMessage(`Fehler: ${e}`, 'error'));
+        .catch(e => showMessage(`Fehler: ${e.message}`, 'error'));
     }
 
     function saveStrom() {
@@ -427,37 +426,38 @@
             noten: document.getElementById('strom_noten').value
         };
 
-        fetch(`/parzellen/${currentParzelleId}/strom`, {
+        fetchJSON(`/parzellen/${currentParzelleId}/strom`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         })
-        .then(r => r.json())
-        .then(result => {
+        .then(() => {
             showMessage(`Stromeintrag gespeichert`, 'success');
             document.getElementById('stromForm').reset();
             loadParzelleUtilities();
         })
-        .catch(e => showMessage(`Fehler: ${e}`, 'error'));
+        .catch(e => showMessage(`Fehler: ${e.message}`, 'error'));
     }
 
     function deleteWasser(id) {
         if (confirm('Wirklich löschen?')) {
-            fetch(`/wasser/${id}/delete`, { method: 'POST' })
+            fetchJSON(`/wasser/${id}/delete`, { method: 'POST' })
                 .then(() => {
                     showMessage('Wassereintrag gelöscht', 'success');
                     loadParzelleUtilities();
-                });
+                })
+                .catch(e => showMessage(`Löschen fehlgeschlagen: ${e.message}`, 'error'));
         }
     }
 
     function deleteStrom(id) {
         if (confirm('Wirklich löschen?')) {
-            fetch(`/strom/${id}/delete`, { method: 'POST' })
+            fetchJSON(`/strom/${id}/delete`, { method: 'POST' })
                 .then(() => {
                     showMessage('Stromeintrag gelöscht', 'success');
                     loadParzelleUtilities();
-                });
+                })
+                .catch(e => showMessage(`Löschen fehlgeschlagen: ${e.message}`, 'error'));
         }
     }
 
@@ -472,23 +472,23 @@
             return;
         }
 
-        fetch(`/parzellen/${parzelleId}/invoice?month=${month}&year=${year}&type=${type}`)
-            .then(r => r.json())
+        fetchJSON(`/parzellen/${parzelleId}/invoice?month=${month}&year=${year}&type=${type}`)
             .then(data => {
                 document.getElementById('invoicePreview').innerHTML = `
                     <div class="card">
                         <div class="card-header"><i class="fas fa-file-invoice"></i> Rechnung Vorschau</div>
                         <div class="card-body">
-                            <p><strong>Parzelle:</strong> ${data.parzelle.nummer}</p>
-                            <p><strong>Pächter:</strong> ${data.parzelle.paechter_name}</p>
+                            <p><strong>Parzelle:</strong> ${escapeHtml(data.parzelle.nummer)}</p>
+                            <p><strong>Pächter:</strong> ${escapeHtml(data.parzelle.paechter_name)}</p>
                             <p><strong>Adresse:</strong><br>${formatInvoiceAddress(data.parzelle)}</p>
-                            <p><strong>Organisation:</strong> ${data.organization.name}</p>
-                            <p><strong>Zeitraum:</strong> ${data.month}/${data.year}</p>
-                            <p class="mb-0"><strong>Rechnung Typ:</strong> ${data.invoiceType}</p>
+                            <p><strong>Organisation:</strong> ${escapeHtml(data.organization.name)}</p>
+                            <p><strong>Zeitraum:</strong> ${escapeHtml(data.month)}/${escapeHtml(data.year)}</p>
+                            <p class="mb-0"><strong>Rechnung Typ:</strong> ${escapeHtml(data.invoiceType)}</p>
                         </div>
                     </div>
                 `;
-            });
+            })
+            .catch(e => showMessage(`Vorschau nicht möglich: ${e.message}`, 'error'));
     }
 
     function printInvoice() {
@@ -515,13 +515,7 @@
             return;
         }
 
-        fetch(`/parzellen/${parzelleId}/invoice/history`)
-            .then(r => {
-                if (!r.ok) {
-                    throw new Error('Historie konnte nicht geladen werden');
-                }
-                return r.json();
-            })
+        fetchJSON(`/parzellen/${parzelleId}/invoice/history`)
             .then(data => {
                 const history = data.history || [];
                 if (!history.length) {
@@ -567,7 +561,7 @@
                 `;
             })
             .catch(e => {
-                historyEl.innerHTML = `<div class="alert alert-danger mb-0">${e.message}</div>`;
+                historyEl.innerHTML = `<div class="alert alert-danger mb-0">${escapeHtml(e.message)}</div>`;
             });
     }
 
@@ -610,17 +604,10 @@
             return;
         }
 
-        fetch(`/parzellen/${parzelleId}/email/send`, {
+        fetchJSON(`/parzellen/${parzelleId}/email/send`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
-        })
-        .then(async r => {
-            const data = await r.json();
-            if (!r.ok) {
-                throw new Error(data.error || 'Versand fehlgeschlagen');
-            }
-            return data;
         })
         .then(data => {
             showMessage(`E-Mail an ${data.recipient} gesendet`, 'success');
@@ -638,11 +625,12 @@
             return;
         }
 
-        if (!confirm(`E-Mails an ${selectedParzellen.length} Parzelle(n) senden?`)) {
+        const zeitraum = `${String(payload.month).padStart(2, '0')}/${payload.year}`;
+        if (!confirm(`E-Mails für ${zeitraum} an ${selectedParzellen.length} Parzelle(n) senden?`)) {
             return;
         }
 
-        fetch('/abrechnung/emails/send-bulk', {
+        fetchJSON('/abrechnung/emails/send-bulk', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -654,23 +642,23 @@
                 attachment_types: payload.attachment_types
             })
         })
-        .then(r => r.json())
         .then(data => {
             showMessage(`${data.success_count} von ${data.total_count} E-Mails erfolgreich versendet`, 'success');
         })
-        .catch(e => showMessage(`Fehler beim Sammelversand: ${e}`, 'error'));
+        .catch(e => showMessage(`Fehler beim Sammelversand: ${e.message}`, 'error'));
     }
 
+    // Liefert HTML (Zeilenumbruch als <br>), daher jeder Wert maskiert.
     function formatInvoiceAddress(parzelle) {
         const streetLine = [parzelle.paechter_strasse, parzelle.paechter_hausnr].filter(Boolean).join(' ').trim();
         const cityLine = [parzelle.paechter_plz, parzelle.paechter_ort].filter(Boolean).join(' ').trim();
         const parts = [streetLine, cityLine].filter(Boolean);
 
         if (parts.length) {
-            return parts.join('<br>');
+            return parts.map(escapeHtml).join('<br>');
         }
 
-        return parzelle.paechter_adress || '-';
+        return escapeHtml(parzelle.paechter_adress || '-');
     }
 
     function showMessage(msg, type) {

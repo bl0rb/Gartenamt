@@ -61,7 +61,7 @@ func checkedMangelNrs(r *http.Request) map[int]bool {
 // statt sie bei einem Speicherfehler zu verwerfen.
 func renderInspektionForm(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle, errMsg string) {
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/inspektion.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":                "Inspektion - Parzelle " + parzelle.Nummer,
 		"Parzelle":             parzelle,
 		"Inspektion":           nil,
@@ -140,7 +140,7 @@ func InspektionHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/inspektion.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":                "Inspektion - Parzelle " + parzelle.Nummer,
 		"Parzelle":             parzelle,
 		"Inspektion":           inspektion,

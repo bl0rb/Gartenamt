@@ -170,7 +170,8 @@ func main() {
 	r.PathPrefix("/static/").Handler(noDirectoryListing(staticFiles))
 
 	// *** AUTHENTIFIZIERUNGS-ROUTEN (UNGESCHÜTZT) ***
-	r.HandleFunc("/login", handlers.LoginHandler).Methods("GET", "POST")
+	// CheckLoginStatus, damit bereits Angemeldete weitergeleitet werden
+	r.HandleFunc("/login", middleware.CheckLoginStatus(handlers.LoginHandler)).Methods("GET", "POST")
 	r.HandleFunc("/logout", handlers.LogoutHandler).Methods("POST")
 
 	// *** GESCHÜTZTE HAUPT-ROUTEN (Benutzer + Admin) ***

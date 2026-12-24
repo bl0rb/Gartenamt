@@ -64,6 +64,10 @@ func WasserHandler(w http.ResponseWriter, r *http.Request) {
 
 		w_record.ParzelleID = parzelleID
 		if err := w_record.Save(); err != nil {
+			if isUniqueConstraintViolation(err) {
+				http.Error(w, fmt.Sprintf("Für %02d/%d ist bereits ein Wassereintrag erfasst. Bitte löschen Sie zuerst den vorhandenen Eintrag.", w_record.Monat, w_record.Jahr), http.StatusConflict)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -109,6 +113,10 @@ func StromHandler(w http.ResponseWriter, r *http.Request) {
 
 		s_record.ParzelleID = parzelleID
 		if err := s_record.Save(); err != nil {
+			if isUniqueConstraintViolation(err) {
+				http.Error(w, fmt.Sprintf("Für %02d/%d ist bereits ein Stromeintrag erfasst. Bitte löschen Sie zuerst den vorhandenen Eintrag.", s_record.Monat, s_record.Jahr), http.StatusConflict)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

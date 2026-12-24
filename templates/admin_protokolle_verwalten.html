@@ -71,35 +71,35 @@
                                         </td>
                                         <td>{{.Wertermittlung.Datum.Format "02.01.06"}}</td>
                                         <td>
-                                            {{if gt .Wertermittlung.LaubeWert 0}}
+                                            {{if gt .Wertermittlung.LaubeWert 0.0}}
                                                 {{printf "%.0f" .Wertermittlung.LaubeWert}} €
                                             {{else}}
                                                 <span class="text-muted">-</span>
                                             {{end}}
                                         </td>
                                         <td>
-                                            {{if gt .Wertermittlung.BaulichkeitenWert 0}}
+                                            {{if gt .Wertermittlung.BaulichkeitenWert 0.0}}
                                                 {{printf "%.0f" .Wertermittlung.BaulichkeitenWert}} €
                                             {{else}}
                                                 <span class="text-muted">-</span>
                                             {{end}}
                                         </td>
                                         <td>
-                                            {{if gt .Wertermittlung.ObstWert 0}}
+                                            {{if gt .Wertermittlung.ObstWert 0.0}}
                                                 {{printf "%.0f" .Wertermittlung.ObstWert}} €
                                             {{else}}
                                                 <span class="text-muted">-</span>
                                             {{end}}
                                         </td>
                                         <td>
-                                            {{if gt .Wertermittlung.GemuseWert 0}}
+                                            {{if gt .Wertermittlung.GemuseWert 0.0}}
                                                 {{printf "%.0f" .Wertermittlung.GemuseWert}} €
                                             {{else}}
                                                 <span class="text-muted">-</span>
                                             {{end}}
                                         </td>
                                         <td>
-                                            {{if gt .Wertermittlung.ZierWert 0}}
+                                            {{if gt .Wertermittlung.ZierWert 0.0}}
                                                 {{printf "%.0f" .Wertermittlung.ZierWert}} €
                                             {{else}}
                                                 <span class="text-muted">-</span>
