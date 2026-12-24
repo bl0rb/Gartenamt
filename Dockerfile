@@ -33,6 +33,10 @@ RUN chmod +x /usr/bin/gartenamt && \
     ls -lh /usr/bin/gartenamt && \
     echo "✅ Binary installed"
 
+# Lizenzen von Go-Modulen und Weboberfläche. Die der Ubuntu-Pakete liegen
+# ebenfalls unter /usr/share/doc.
+COPY THIRD_PARTY_LICENSES /usr/share/doc/gartenamt/THIRD_PARTY_LICENSES
+
 # Unprivilegierter Benutzer mit fester UID/GID: /data enthält Datenbank,
 # Backups, Exporte und den Backup-Schlüssel .app_secret - das braucht weder
 # root noch die bisherigen 0777.

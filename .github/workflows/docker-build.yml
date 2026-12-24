@@ -31,6 +31,9 @@ jobs:
         with:
           go-version-file: 'go.mod'
 
+      - name: Lizenzhinweise abgleichen
+        run: .github/scripts/third-party-licenses.sh --check
+
       - name: Build
         run: go build ./...
 
@@ -126,6 +129,8 @@ jobs:
             exit 1
           fi
           curl -fsSk https://localhost:8080/login > /dev/null
+          docker run --rm ghcr.io/bl0rb/gartenamt:ci cat /usr/share/doc/gartenamt/THIRD_PARTY_LICENSES \
+            | cmp - THIRD_PARTY_LICENSES
           sudo test -s nas-data/gartenamt/kleingarten.db
           docker compose -f docker-compose.nas.yml down
 

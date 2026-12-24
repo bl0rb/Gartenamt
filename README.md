@@ -120,6 +120,7 @@ Vor einem Release `VERSION` und die Tag-Defaults in `docker-compose.nas.yml` und
 - `gartenamt-X.Y.Z-windows-amd64.exe`
 - `gartenamt-X.Y.Z-linux-amd64`
 - `gartenamt-X.Y.Z-macos-universal.dmg` (Apple Silicon + Intel)
+- `gartenamt-X.Y.Z-third-party-licenses.txt` (Lizenzhinweise zu fremden Bestandteilen, liegen auch in der macOS-App und im Docker-Image)
 
 Die Prüfsummen erkennen Übertragungsfehler, sind aber kein Herkunftsnachweis. Binaries und Docker-Image sind nicht signiert.
 
@@ -170,3 +171,5 @@ Beiträge sind willkommen — siehe [CONTRIBUTING.md](CONTRIBUTING.md). Sicherhe
 Dieses Projekt steht unter der [PolyForm Noncommercial License 1.0.0](LICENSE): Der Quellcode ist offen, die Nutzung ist für **nicht-kommerzielle Zwecke** frei — also insbesondere für Kleingartenvereine, Privatpersonen, Bildungseinrichtungen und Behörden. **Kommerzielle Nutzung ist nicht gestattet**, etwa der Verkauf der Software oder das entgeltliche Anbieten als Hosting-Dienst. Für eine kommerzielle Lizenz bitte Kontakt über GitHub aufnehmen.
 
 *This project is source-available under the PolyForm Noncommercial License 1.0.0 — free for noncommercial use, commercial use is not permitted.*
+
+Enthaltene fremde Bestandteile (Go, Go-Module, SQLite, Bootstrap, Font Awesome u. a.) stehen unter eigenen Lizenzen, siehe [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES). Die Datei wird mit `.github/scripts/third-party-licenses.sh` erzeugt.
