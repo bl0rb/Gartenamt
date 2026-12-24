@@ -115,7 +115,7 @@ go test ./...         # Tests
 
 ## Releases & Updates
 
-Vor einem Release `VERSION` und die Tag-Defaults in `docker-compose.nas.yml` und `docker-compose.yml` auf die neue Version setzen; `.github/scripts/check-versions.sh vX.Y.Z` prüft das. Ein Git-Tag der Form `vX.Y.Z` löst dann den Release-Workflow aus. Er wiederholt alle Prüfungen der CI und veröffentlicht erst danach das Docker-Image und die fertigen Binaries als GitHub-Release-Assets (inkl. SHA256-Prüfsummen). Tags mit Zusatz wie `vX.Y.Z-rc1` werden als Vorabversion veröffentlicht und ändern `latest` nicht.
+Vor einem Release `VERSION` und die Tag-Defaults in `docker-compose.nas.yml` und `docker-compose.yml` auf die neue Version setzen und die Release-Notizen als `.github/release-notes/X.Y.Z.md` anlegen; `.github/scripts/check-versions.sh vX.Y.Z` prüft das. Ein Git-Tag der Form `vX.Y.Z` löst dann den Release-Workflow aus. Er wiederholt alle Prüfungen der CI und veröffentlicht erst danach das Docker-Image und die fertigen Binaries als GitHub-Release-Assets (inkl. SHA256-Prüfsummen). Der Tag muss genau `VERSION` entsprechen. Tags mit Zusatz wie `vX.Y.Z-rc1` (mit `VERSION` `X.Y.Z-rc1`) werden als Vorabversion veröffentlicht und ändern `latest` nicht.
 
 - `gartenamt-X.Y.Z-windows-amd64.exe`
 - `gartenamt-X.Y.Z-linux-amd64`

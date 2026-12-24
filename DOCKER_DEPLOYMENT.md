@@ -26,14 +26,14 @@ Danach ist die App unter `https://<nas-ip>:8080` erreichbar (Zertifikatswarnung 
 **Update auf eine neue Version:**
 
 ```bash
-# In der .env neben der Compose-Datei, z.B. KLEINGARTEN_TAG=1.3.0
+# In der .env neben der Compose-Datei, z.B. KLEINGARTEN_TAG=1.4.0
 docker compose -f docker-compose.nas.yml pull
 docker compose -f docker-compose.nas.yml up -d
 ```
 
 Datenbank-Migrationen laufen beim Start automatisch. Die Compose-Datei pinnt eine feste Version (`KLEINGARTEN_TAG`) statt eines beweglichen `latest`, damit ein Update reproduzierbar bleibt — ohne neuen Wert in `KLEINGARTEN_TAG` lädt `pull` nur dieselbe Version noch einmal.
 
-### Schlüssel in der .env prüfen (Update auf eine Version nach 1.3.0)
+### Schlüssel in der .env prüfen (Update auf 1.4.0)
 
 Bis 1.3.0 reichten die Compose-Dateien `APP_SECRET_KEY`, `APP_SECRET_KEY_FILE` und `TRUSTED_PROXY_IPS` nicht in den Container durch. Steht `APP_SECRET_KEY` oder `APP_SECRET_KEY_FILE` bereits in der `.env` neben der Compose-Datei, war der Eintrag bisher wirkungslos: Backups und Mail-Passwörter sind mit dem Schlüssel aus `/data/.app_secret` verschlüsselt. Mit der neuen Compose-Datei würde der Eintrag greifen und vorhandene Backups wären nicht mehr lesbar. Deshalb **vor** dem Update den Eintrag entfernen oder auf den Inhalt von `.app_secret` setzen:
 
