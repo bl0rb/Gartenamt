@@ -36,7 +36,7 @@
                         <div class="col-md-3">
                             <label for="username" class="form-label">Benutzername *</label>
                             <input type="text" class="form-control" id="username" name="username" 
-                                   required minlength="3" pattern="[a-zA-Z0-9_-]+">
+                                   value="{{.FormUsername}}" required minlength="3" maxlength="128" pattern="[a-zA-Z0-9_-]+">
                             <div class="invalid-feedback">
                                 Benutzername ist erforderlich (min. 3 Zeichen, nur Buchstaben, Zahlen, - und _).
                             </div>
@@ -44,21 +44,21 @@
                         </div>
                         <div class="col-md-3">
                             <label for="email" class="form-label">E-Mail *</label>
-                            <input type="email" class="form-control" id="email" name="email" required>
+                            <input type="email" class="form-control" id="email" name="email" value="{{.FormEmail}}" required>
                             <div class="invalid-feedback">Gültige E-Mail ist erforderlich.</div>
                         </div>
                         <div class="col-md-3">
                             <label for="password" class="form-label">Passwort *</label>
                             <input type="password" class="form-control" id="password" name="password" 
-                                   minlength="6" required>
-                            <div class="invalid-feedback">Passwort muss mindestens 6 Zeichen haben.</div>
-                            <div class="form-text">Mindestens 6 Zeichen</div>
+                                   minlength="10" required>
+                            <div class="invalid-feedback">Passwort muss mindestens 10 Zeichen haben.</div>
+                            <div class="form-text">Mindestens 10, höchstens 72 Zeichen (Umlaute und Sonderzeichen zählen mehrfach)</div>
                         </div>
                         <div class="col-md-2">
                             <label for="role" class="form-label">Rolle</label>
                             <select class="form-select" id="role" name="role">
                                 {{range .RoleOptions}}
-                                <option value="{{.}}">{{roleLabel .}}</option>
+                                <option value="{{.}}"{{if eq . $.FormRole}} selected{{end}}>{{roleLabel .}}</option>
                                 {{end}}
                             </select>
                         </div>
@@ -149,21 +149,23 @@
                                         <a href="/admin/users/{{.ID}}/edit" class="btn btn-outline-secondary btn-sm" title="Bearbeiten">
                                             <i class="fas fa-edit"></i>
                                         </a>
-                                        {{if not (eq .Username "admin")}}
-                                            {{if .Active}}
-                                            <button type="button" class="btn btn-outline-danger btn-sm" title="Deaktivieren"
-                                                    onclick="confirmDeactivateUser('{{.Username}}', {{.ID}})">
-                                                <i class="fas fa-ban"></i>
-                                            </button>
-                                            {{else}}
-                                            <button type="button" class="btn btn-outline-success btn-sm" title="Reaktivieren"
-                                                    onclick="confirmReactivateUser('{{.Username}}', {{.ID}})">
-                                                <i class="fas fa-check"></i>
-                                            </button>
-                                            {{end}}
-                                        {{else}}
-                                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled title="Standard-Verwaltungskonto kann nicht deaktiviert werden">
+                                        {{if not .Active}}
+                                        <button type="button" class="btn btn-outline-success btn-sm" title="Reaktivieren"
+                                                onclick="confirmReactivateUser('{{.Username}}', {{.ID}})">
+                                            <i class="fas fa-check"></i>
+                                        </button>
+                                        {{else if eq .ID $.Session.UserID}}
+                                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled title="Das eigene Konto kann nicht deaktiviert werden">
                                             <i class="fas fa-shield-alt"></i>
+                                        </button>
+                                        {{else if isLastActiveAdmin .ID}}
+                                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled title="Der letzte aktive Administrator kann nicht deaktiviert werden">
+                                            <i class="fas fa-shield-alt"></i>
+                                        </button>
+                                        {{else}}
+                                        <button type="button" class="btn btn-outline-danger btn-sm" title="Deaktivieren"
+                                                onclick="confirmDeactivateUser('{{.Username}}', {{.ID}})">
+                                            <i class="fas fa-ban"></i>
                                         </button>
                                         {{end}}
                                     </div>
@@ -402,13 +404,15 @@ document.getElementById('password').addEventListener('input', function() {
     let color = 'danger';
     let text = 'Schwach';
     
-    if (length >= 6) strength++;
-    if (length >= 8) strength++;
+    if (length >= 10) strength++;
+    if (length >= 14) strength++;
     if (/[A-Z]/.test(password)) strength++;
     if (/[0-9]/.test(password)) strength++;
     if (/[^A-Za-z0-9]/.test(password)) strength++;
     
-    if (strength >= 4) {
+    if (length < 10) {
+        text = 'Zu kurz';
+    } else if (strength >= 4) {
         color = 'success';
         text = 'Stark';
     } else if (strength >= 2) {

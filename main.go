@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -149,18 +150,35 @@ func main() {
 	if dbPath == "" {
 		dbPath = "kleingarten.db"
 	}
-	log.Println("📊 Initialisiere Datenbank...")
-	db, err := models.InitDB(dbPath)
-	if err != nil {
-		log.Fatal("Fehler beim Initialisieren der Datenbank:", err)
+	// Desktop-Modus: HTTP nur auf dem Loopback-Interface - keine
+	// Zertifikatswarnung im Browser, von außen ist der Server nicht erreichbar.
+	addr := ":8080"
+	if desktopMode {
+		addr = "127.0.0.1:8080"
 	}
-	defer db.Close()
+	listener, err := listenThenInit(addr, func() {
+		log.Println("📊 Initialisiere Datenbank...")
+		if _, err := models.InitDB(dbPath); err != nil {
+			log.Fatal("Fehler beim Initialisieren der Datenbank:", err)
+		}
 
-	// 3. Standard-Admin erstellen (falls nötig)
-	log.Println("👤 Prüfe Standard-Administrator...")
-	if err := services.CreateDefaultAdmin(); err != nil {
-		log.Printf("⚠️  Warnung beim Erstellen des Standard-Administrators: %v", err)
+		// 3. Standard-Admin erstellen (falls nötig)
+		log.Println("👤 Prüfe Standard-Administrator...")
+		if err := services.CreateDefaultAdmin(); err != nil {
+			log.Printf("⚠️  Warnung beim Erstellen des Standard-Administrators: %v", err)
+		}
+	})
+	if err != nil {
+		if !desktopMode {
+			log.Fatal("Fehler beim Belegen des Ports: ", err)
+		}
+		// Läuft bereits eine Instanz (Port belegt), nur den Browser öffnen und beenden.
+		log.Println("⚠️  Port 8080 ist bereits belegt - vermutlich läuft Gartenamt schon. Öffne Browser...")
+		openBrowserApp(desktopURL)
+		return
 	}
+	// models.DB erst beim Beenden auswerten: ein Restore ersetzt die Verbindung
+	defer func() { models.DB.Close() }()
 
 	// Router erstellen
 	r := mux.NewRouter()
@@ -361,22 +379,12 @@ func main() {
 	}
 	log.Println()
 
-	// Middleware-Kette um den gesamten Router - so greifen Header und Limits
-	// auch bei Anfragen, die auf keine Route passen.
-	//   SecurityHeaders  -> Schutz-Header und no-store
-	//   LimitRequestBody -> Obergrenze für Request-Körper
-	//   CSRFProtect      -> Origin/Referer-Prüfung für schreibende Methoden
-	handler := middleware.SecurityHeaders(
-		middleware.LimitRequestBody(
-			middleware.CSRFProtect(r)))
-
 	// Ohne Timeouts hält jede halb geöffnete Verbindung unbegrenzt eine
 	// Goroutine (Slowloris). ReadHeaderTimeout ist dabei die eigentliche
 	// Bremse; die übrigen Fristen sind großzügig, damit Backup-Uploads und
 	// PDF-Downloads im LAN nicht abbrechen.
 	server := &http.Server{
-		Addr:              ":8080",
-		Handler:           handler,
+		Handler:           wrapRouter(r, desktopMode),
 		ReadHeaderTimeout: 15 * time.Second,
 		ReadTimeout:       5 * time.Minute,
 		WriteTimeout:      5 * time.Minute,
@@ -389,16 +397,6 @@ func main() {
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
 	if desktopMode {
-		// HTTP nur auf dem Loopback-Interface: keine Zertifikatswarnung im
-		// Browser, von außen ist der Server nicht erreichbar. Läuft bereits
-		// eine Instanz (Port belegt), nur den Browser öffnen und beenden.
-		listener, err := net.Listen("tcp", "127.0.0.1:8080")
-		if err != nil {
-			log.Println("⚠️  Port 8080 ist bereits belegt - vermutlich läuft Gartenamt schon. Öffne Browser...")
-			openBrowserApp(desktopURL)
-			return
-		}
-
 		go func() {
 			if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 				log.Printf("Server error: %v", err)
@@ -423,14 +421,60 @@ func main() {
 		}
 		server.TLSConfig = tlsConfig
 
-		go func() {
-			sig := <-sigChan
-			log.Printf("\n📛 Signal empfangen (%v), fahre herunter...", sig)
-			shutdownServer(server)
-		}()
-
-		log.Fatal(server.ListenAndServeTLS("", ""))
+		err = serveUntilSignal(server, sigChan, func() error { return server.ServeTLS(listener, "", "") })
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
+}
+
+// listenThenInit belegt den Port, bevor initData die Datenbank anfasst. Ein
+// zweiter Programmstart scheitert so, ohne das Initialpasswort neu zu setzen,
+// das die laufende Instanz auf ihrer Login-Seite anzeigt.
+func listenThenInit(addr string, initData func()) (net.Listener, error) {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	initData()
+	return listener, nil
+}
+
+// wrapRouter legt die Middleware-Kette um den gesamten Router - so greifen
+// Header und Limits auch bei Anfragen, die auf keine Route passen.
+//
+//	SecurityHeaders  -> Schutz-Header und no-store
+//	LocalHostOnly    -> nur im Desktop-Modus: Zugriff nur über localhost
+//	LimitRequestBody -> Obergrenze für Request-Körper
+//	CSRFProtect      -> Origin/Referer-Prüfung für schreibende Methoden
+//
+// Im Server-Modus gibt es keine Host-Prüfung: die Anwendung ist dort über
+// NAS-Adresse, Rechnername oder Proxy unter Namen erreichbar, die sie nicht kennt.
+func wrapRouter(router http.Handler, desktopMode bool) http.Handler {
+	handler := middleware.LimitRequestBody(middleware.CSRFProtect(router))
+	if desktopMode {
+		handler = middleware.LocalHostOnly(handler)
+	}
+	return middleware.SecurityHeaders(handler)
+}
+
+// serveUntilSignal bedient Anfragen, bis ein Signal eintrifft, und kehrt erst
+// zurück, wenn laufende Anfragen beendet sind. serve endet schon mit Beginn des
+// Herunterfahrens (http.ErrServerClosed), das ist kein Fehler.
+func serveUntilSignal(server *http.Server, sigChan chan os.Signal, serve func() error) error {
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		sig := <-sigChan
+		log.Printf("\n📛 Signal empfangen (%v), fahre herunter...", sig)
+		shutdownServer(server)
+	}()
+
+	if err := serve(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	<-stopped
+	return nil
 }
 
 // adminHomeHandler leitet GET /admin und /admin/ per 303 auf die erste

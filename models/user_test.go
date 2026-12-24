@@ -1,6 +1,11 @@
 package models
 
-import "testing"
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 // Die Rechtevergabe ist der Kern der Rollentrennung: hier wird festgehalten,
 // welche Rolle welche Berechtigung besitzt. Insbesondere dürfen Kassenwart und
@@ -115,5 +120,50 @@ func TestValidatePasswordForUser(t *testing.T) {
 					c.password, c.username, err, c.wantErr)
 			}
 		})
+	}
+}
+
+// Der letzte aktive Administrator lässt sich über keinen Weg entfernen.
+func TestLetzterAktiverAdministrator(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	for _, u := range []struct{ name, role string }{{"a", "admin"}, {"b", "admin"}, {"c", "vorstand"}} {
+		if _, err := DB.Exec(`INSERT INTO users (username, email, password_hash, role) VALUES (?, '', '', ?)`, u.name, u.role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	erwarte := func(was string, got, want error) {
+		t.Helper()
+		if !errors.Is(got, want) {
+			t.Errorf("%s: %v, erwartet %v", was, got, want)
+		}
+	}
+
+	erwarte("einen von zwei Administratoren deaktivieren", DeactivateUser(1), nil)
+	erwarte("letzten deaktivieren", DeactivateUser(2), ErrLastActiveAdmin)
+	erwarte("letzten per Formular deaktivieren", UpdateUser(2, "b", "", "admin", false), ErrLastActiveAdmin)
+	erwarte("letzten herabstufen", UpdateUser(2, "b", "", "vorstand", true), ErrLastActiveAdmin)
+	erwarte("letzten umbenennen", UpdateUser(2, "b2", "b@example.org", "admin", true), nil)
+	erwarte("andere Rolle deaktivieren", DeactivateUser(3), nil)
+	erwarte("inaktiven Administrator herabstufen", UpdateUser(1, "a", "", "user", false), nil)
+	erwarte("andere Rolle zum Administrator machen", UpdateUser(3, "c", "", "admin", true), nil)
+	erwarte("dann herabstufen", UpdateUser(2, "b2", "", "vorstand", true), nil)
+
+	for id, want := range map[int]bool{1: false, 2: false, 3: true, 99: false} {
+		if got, err := IsLastActiveAdmin(id); err != nil || got != want {
+			t.Errorf("IsLastActiveAdmin(%d) = %v, %v", id, got, err)
+		}
+	}
+}
+
+func TestPasswortObergrenze(t *testing.T) {
+	if err := ValidatePassword("ab" + strings.Repeat("ü", 35)); err != nil {
+		t.Errorf("72 Bytes abgelehnt: %v", err)
+	}
+	if err := ValidatePassword("abc" + strings.Repeat("ü", 35)); err == nil {
+		t.Error("73 Bytes angenommen, bcrypt lehnt sie ab")
 	}
 }

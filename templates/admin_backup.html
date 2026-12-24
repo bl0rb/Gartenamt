@@ -14,9 +14,6 @@
             Die Dateien verwenden Semikolon als Trennzeichen und UTF-8 Encoding für deutsche Umlaute.
         </div>
 
-        {{if eq .Success "restore"}}
-        <div class="alert alert-success" role="alert"><i class="fas fa-check-circle"></i> Wiederherstellung erfolgreich abgeschlossen.</div>
-        {{end}}
         {{if eq .Success "verify"}}
         <div class="alert alert-success" role="alert"><i class="fas fa-shield-alt"></i> Backup-Prüfung erfolgreich: {{.VerifyInfo}}</div>
         {{end}}

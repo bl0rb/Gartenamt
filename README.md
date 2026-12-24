@@ -29,7 +29,7 @@ Verwaltungssoftware für Kleingartenvereine: Parzellen, Pächter, Inspektionen, 
 - **E-Mail-Versand** — Rechnungen und Infos direkt an Pächter senden (SMTP)
 - **Benutzer & Rollen** — Rollenmodell (Admin, Vorstand, Kassenwart, Wertermittler, Benutzer) mit feingranularen Berechtigungen
 - **Backup** — verschlüsselte Datenbank-Backups mit Wiederherstellung, CSV-Export/-Import (exportierte Dateien lassen sich unverändert wieder importieren; Zeilen ohne ID legen neue Datensätze an, fehlerhafte Zeilen werden einzeln gemeldet und nicht übernommen)
-- **Audit-Log** — Nachverfolgung administrativer Aktionen
+- **Audit-Log** — Nachverfolgung administrativer Aktionen sowie von Anmeldungen, Abmeldungen, Anmeldesperren und Passwortänderungen
 
 Die Weboberfläche läuft komplett lokal (HTTPS mit selbstsigniertem Zertifikat); es werden keine externen Dienste oder CDNs eingebunden.
 
@@ -76,7 +76,7 @@ Alle Einstellungen sind optional und werden über Umgebungsvariablen (oder eine 
 | `APP_SECRET_KEY_FILE` | Alternativ: Pfad zur Schlüsseldatei (Default: `.app_secret`) |
 | `DB_PATH` | Pfad zur SQLite-Datenbank (Default: `kleingarten.db`, im Docker-Image `/data/kleingarten.db`) |
 | `TLS_EXTRA_HOSTS` | Zusätzliche Hostnamen und IP-Adressen für das selbstsignierte Zertifikat (kommagetrennt) |
-| `TRUSTED_PROXY_IPS` | IPs vertrauenswürdiger Reverse-Proxys für die korrekte Client-IP in Audit-Log und Anmeldesperre |
+| `TRUSTED_PROXY_IPS` | IPs vertrauenswürdiger Reverse-Proxys für die korrekte Client-IP in Audit-Log und Anmeldesperre (Beispiel in [SECURITY.md](SECURITY.md#betrieb-hinter-einem-reverse-proxy)) |
 
 SMTP-Zugangsdaten für den E-Mail-Versand werden in der App unter *Admin → Einstellungen* hinterlegt (verschlüsselt gespeichert).
 
@@ -129,17 +129,17 @@ Abhängigkeits-Updates (Go-Module, GitHub Actions, Docker-Basis-Images) werden w
 
 ## Sicherheit
 
-Die Anwendung ist für den Betrieb im **lokalen Vereinsnetz** gedacht; für den Zugriff über das Internet gehört ein Reverse-Proxy mit echtem Zertifikat davor. Details und der Meldeweg für Schwachstellen stehen in [SECURITY.md](SECURITY.md).
+Die Anwendung ist für den Betrieb im **lokalen Vereinsnetz** gedacht; für den Zugriff über das Internet gehört ein Reverse-Proxy mit echtem Zertifikat davor. Beispielkonfiguration, Details und der Meldeweg für Schwachstellen stehen in [SECURITY.md](SECURITY.md).
 
 Was fest eingebaut ist:
 
 | Bereich | Umsetzung |
 | --- | --- |
-| Passwörter | bcrypt mit Kostenfaktor 12, Mindestlänge 10, Sperrliste, kein Benutzername im Passwort |
-| Sitzungen | 256-Bit-IDs aus `crypto/rand`, `HttpOnly` · `Secure` · `SameSite=Strict`, 24 h Inaktivität und 7 Tage Höchstdauer |
-| Anmeldung | Sperre nach 5 Fehlversuchen je Konto und 50 je IP, gleiche Antwortzeit für bekannte und unbekannte Konten |
-| Rollen | Benutzerverwaltung, Backup, Audit-Log und Einstellungen nur für Admin und Vorstand; niemand vergibt eine Rolle über der eigenen |
-| HTTP | CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, HSTS im Server-Modus, `no-store` außerhalb von `/static/` |
+| Passwörter | bcrypt mit Kostenfaktor 12, 10 bis 72 Zeichen (Umlaute und Sonderzeichen zählen mehrfach), Sperrliste, kein Benutzername im Passwort |
+| Sitzungen | 256-Bit-IDs aus `crypto/rand`, `HttpOnly` · `Secure` · `SameSite=Strict`, 24 h Inaktivität und 7 Tage Höchstdauer; Konto und Rolle werden bei jeder Anfrage geprüft, eine Wiederherstellung beendet alle Sitzungen |
+| Anmeldung | Sperre nach 5 Fehlversuchen je Konto und 50 je IP, begrenzte Zahl gleichzeitiger Passwortprüfungen, gleiche Antwortzeit für bekannte und unbekannte Konten |
+| Rollen | Benutzerverwaltung, Backup, Audit-Log und Einstellungen nur für Admin und Vorstand; niemand vergibt eine Rolle über der eigenen, der letzte aktive Administrator bleibt erhalten |
+| HTTP | CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, HSTS im Server-Modus, `no-store` außerhalb von `/static/`; im Desktop-Modus nur Anfragen an `localhost`, `127.0.0.1` oder `[::1]` |
 | Daten | Backups und SMTP-Passwörter mit AES-256-GCM, parametrisierte SQL-Abfragen, automatisches Escaping in allen Templates, Maskierung per Browser-Skript nachgeladener Werte |
 | Betrieb | Container als UID/GID 10001 ohne zusätzliche Kernel-Rechte, Server-Timeouts, Größenlimits für Anfragen |
 

@@ -2,9 +2,12 @@ package middleware
 
 import (
 	"context"
+	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/bl0rb/gartenamt/models"
 	"github.com/bl0rb/gartenamt/services"
@@ -49,12 +52,22 @@ func RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		// Session validieren
 		session, err := services.GlobalAuth.ValidateSession(cookie.Value)
+		if errors.Is(err, services.ErrSessionUnverified) {
+			// Datenbankfehler: kein Zugriff, aber auch keine Abmeldung
+			log.Printf("ERROR: %q: %v", r.URL.Path, err)
+			sessionUnverified(w, r)
+			return
+		}
 		if err != nil {
 			// Ungültige Session = Cookie löschen und redirect
 			ClearSessionCookie(w)
 			redirectToLogin(w, r)
 			return
 		}
+
+		// Das Cookie läuft mit der Sitzung mit, sonst verfiele es trotz
+		// Aktivität 24 Stunden nach der Anmeldung.
+		SetSessionCookie(w, session)
 
 		// Erzwungene Passwortänderung: bis zur Änderung des Initialpassworts
 		// sind nur Profil (mit Passwortformular) und Passwortänderung erreichbar
@@ -115,7 +128,12 @@ func CSRFProtect(next http.Handler) http.Handler {
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 			if !sameOriginRequest(r) {
-				renderError(w, r, http.StatusForbidden, "Zugriff verweigert", "Die Anfrage wurde aus Sicherheitsgründen blockiert (Cross-Origin).")
+				// Häufigste Ursache neben echten Angriffen: ein Reverse-Proxy,
+				// der den ursprünglichen Host nicht weiterreicht.
+				log.Printf("Anfrage auf %.200q blockiert (Cross-Origin): Origin %.200q, Referer %.200q, Host %.200q",
+					r.URL.Path, r.Header.Get("Origin"), r.Header.Get("Referer"), r.Host)
+				renderError(w, r, http.StatusForbidden, "Zugriff verweigert",
+					"Die Anfrage wurde aus Sicherheitsgründen blockiert (Cross-Origin). Steht ein Reverse-Proxy vor der Anwendung, muss er den ursprünglichen Host weiterreichen.")
 				return
 			}
 		}
@@ -168,6 +186,8 @@ func OptionalAuth(next http.HandlerFunc) http.HandlerFunc {
 				// Gültige Session in Context einbetten
 				ctx := context.WithValue(r.Context(), SessionContextKey, session)
 				r = r.WithContext(ctx)
+			} else if errors.Is(err, services.ErrSessionUnverified) {
+				log.Printf("ERROR: %q: %v", r.URL.Path, err)
 			} else {
 				// Ungültige Session = Cookie löschen
 				ClearSessionCookie(w)
@@ -233,11 +253,30 @@ func redirectToLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Nach der Anmeldung geht es per GET weiter. Das Ziel eines abgelaufenen
+	// Formulars nimmt oft nur POST an, dann bleibt es bei der Startseite.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+
 	// Normale Requests werden zu Login weitergeleitet
-	http.Redirect(w, r, "/login?redirect="+r.URL.Path, http.StatusSeeOther)
+	http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 }
 
-// ClearSessionCookie löscht das Session-Cookie.
+// sessionUnverified beantwortet Anfragen, deren Sitzung sich wegen eines
+// Datenbankfehlers nicht prüfen lässt.
+func sessionUnverified(w http.ResponseWriter, r *http.Request) {
+	const message = "Ihre Anmeldung kann gerade nicht geprüft werden. Bitte versuchen Sie es gleich noch einmal."
+	if strings.Contains(r.Header.Get("Accept"), "application/json") {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"error": "` + message + `"}`))
+		return
+	}
+	renderError(w, r, http.StatusServiceUnavailable, "Vorübergehend nicht verfügbar", message)
+}
+
 // secureCookies steuert das Secure-Attribut der Session-Cookies: aktiv im
 // HTTPS-Server-Modus, deaktiviert im HTTP-Desktop-Modus (nur localhost).
 var secureCookies = true
@@ -248,6 +287,7 @@ func SetSecureCookies(secure bool) {
 	secureCookies = secure
 }
 
+// ClearSessionCookie löscht das Session-Cookie.
 func ClearSessionCookie(w http.ResponseWriter) {
 	cookie := &http.Cookie{
 		Name:     "session_id",
@@ -258,19 +298,26 @@ func ClearSessionCookie(w http.ResponseWriter) {
 		Secure:   secureCookies,
 		SameSite: http.SameSiteStrictMode,
 	}
-	http.SetCookie(w, cookie)
+	replaceCookie(w, cookie)
 }
 
-// SetSessionCookie setzt das Session-Cookie
-func SetSessionCookie(w http.ResponseWriter, sessionID string) {
+// SetSessionCookie setzt das Session-Cookie mit der Restlaufzeit der Sitzung
+func SetSessionCookie(w http.ResponseWriter, session *services.Session) {
 	cookie := &http.Cookie{
 		Name:     "session_id",
-		Value:    sessionID,
+		Value:    session.ID,
 		Path:     "/",
-		MaxAge:   86400, // 24 Stunden
+		MaxAge:   max(1, int(time.Until(session.ExpiresAt()).Seconds())),
 		HttpOnly: true,
 		Secure:   secureCookies,
 		SameSite: http.SameSiteStrictMode,
 	}
-	http.SetCookie(w, cookie)
+	replaceCookie(w, cookie)
+}
+
+// replaceCookie ersetzt ein in derselben Antwort bereits gesetztes Cookie: beim
+// Abmelden nach einem Restore hat RequireAuth es schon verlängert. Die Anwendung
+// verwendet nur das Session-Cookie.
+func replaceCookie(w http.ResponseWriter, cookie *http.Cookie) {
+	w.Header().Set("Set-Cookie", cookie.String())
 }

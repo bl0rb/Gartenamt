@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,21 +51,38 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
 
 		// Login-Versuch
 		session, err := services.GlobalAuth.Login(username, password, ipAddress, userAgent)
+		if errors.Is(err, models.ErrInvalidUsername) {
+			showLoginWithError(w, r, err.Error(), redirectURL)
+			return
+		}
 		if err != nil {
-			log.Printf("Login-Fehler für Benutzer '%s' von IP %s: %v", username, ipAddress, err)
-			if errors.Is(err, services.ErrLoginThrottled) {
+			log.Printf("Login-Fehler für Benutzer %q von IP %s: %v", username, ipAddress, err)
+			// Ins Audit-Log gehört nur der Versuch, der eine Sperre auslöst -
+			// sonst ließe es sich ohne Anmeldung fluten.
+			switch {
+			case errors.Is(err, services.ErrAccountLocked):
+				writeAuditAs(r, nil, "", "ANMELDUNG_GESPERRT", fmt.Sprintf("Anmeldung für %q nach zu vielen Fehlversuchen gesperrt", username), nil, nil)
+			case errors.Is(err, services.ErrIPLocked):
+				writeAuditAs(r, nil, "", "ANMELDUNG_GESPERRT", fmt.Sprintf("Anmeldungen von IP %s nach zu vielen Fehlversuchen gesperrt, zuletzt für %q", ipAddress, username), nil, nil)
+			}
+
+			switch {
+			case errors.Is(err, services.ErrLoginThrottled):
 				showLoginWithError(w, r, "Zu viele fehlgeschlagene Anmeldeversuche. Bitte versuchen Sie es in 15 Minuten erneut.", redirectURL)
-			} else {
+			case errors.Is(err, services.ErrLoginBusy):
+				showLoginWithError(w, r, "Gerade laufen zu viele Anmeldungen gleichzeitig. Bitte versuchen Sie es gleich noch einmal.", redirectURL)
+			default:
 				showLoginWithError(w, r, "Ungültige Anmeldedaten", redirectURL)
 			}
 			return
 		}
 
 		// Session-Cookie setzen
-		middleware.SetSessionCookie(w, session.ID)
+		middleware.SetSessionCookie(w, session)
 
 		// Erfolgreiche Anmeldung
-		log.Printf("Erfolgreiche Anmeldung: %s (Role: %s, IP: %s)", session.Username, session.Role, ipAddress)
+		writeAuditAs(r, &session.UserID, session.Username, "ANMELDUNG", fmt.Sprintf("Benutzer %s angemeldet", session.Username), nil, nil)
+		log.Printf("Erfolgreiche Anmeldung: %q (Role: %s, IP: %s)", session.Username, session.Role, ipAddress)
 
 		// Weiterleitung (nur anwendungsinterne Ziele, siehe safeRedirectPath)
 		if redirectURL != "" {
@@ -86,8 +104,8 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
 		"Title":       "Anmeldung",
 		"RedirectURL": redirectURL,
 	}
-	if r.URL.Query().Get("message") == "logout" {
-		data["message"] = "logout"
+	if message := r.URL.Query().Get("message"); message == "logout" || message == "restore" {
+		data["message"] = message
 	}
 	addInitialCredentials(data)
 
@@ -105,8 +123,9 @@ func safeRedirectPath(raw string) string {
 		return ""
 	}
 
-	// Kein absoluter oder protokollrelativer Verweis ("//host", "/\host").
-	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.HasPrefix(raw, "/\\") {
+	// Kein absoluter oder protokollrelativer Verweis ("//host"). Browser lesen
+	// "\" wie "/", ein eigenes Ziel enthält nie einen.
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.Contains(raw, "\\") {
 		return ""
 	}
 
@@ -117,20 +136,35 @@ func safeRedirectPath(raw string) string {
 		}
 	}
 
-	// Auch in prozentkodierter Form kein protokollrelativer Verweis: manche
-	// Proxys und Browser normalisieren %2f, bevor sie das Ziel auswerten.
-	if decoded, err := url.PathUnescape(raw); err == nil {
-		if strings.HasPrefix(decoded, "//") || strings.HasPrefix(decoded, "/\\") {
-			return ""
-		}
-	}
-
-	// Zurueck auf die Login-Seite waere eine Schleife.
-	if strings.Contains(raw, "login") {
+	if parsed, err := url.Parse(raw); err != nil || parsed.Scheme != "" || parsed.Host != "" {
 		return ""
 	}
 
-	return raw
+	// http.Redirect bereinigt den Pfad vor dem Senden ("/./x" wird zu "/x").
+	// Dieselbe Bereinigung hier, damit die übrigen Prüfungen das Ziel sehen, das
+	// der Browser bekommt.
+	target, query, hasQuery := strings.Cut(raw, "?")
+	cleaned := path.Clean(target)
+	if strings.HasSuffix(target, "/") && cleaned != "/" {
+		cleaned += "/"
+	}
+
+	// Auch in prozentkodierter Form kein protokollrelativer Verweis: manche
+	// Proxys und Browser normalisieren %2f, bevor sie das Ziel auswerten.
+	decoded, err := url.PathUnescape(cleaned)
+	if err != nil || strings.HasPrefix(decoded, "//") || strings.HasPrefix(decoded, "/\\") {
+		return ""
+	}
+
+	// Zurueck auf die Login-Seite waere eine Schleife.
+	if strings.TrimSuffix(decoded, "/") == "/login" {
+		return ""
+	}
+
+	if hasQuery {
+		cleaned += "?" + query
+	}
+	return cleaned
 }
 
 // addInitialCredentials ergänzt die Initial-Zugangsdaten des Standard-Admins,
@@ -148,7 +182,11 @@ func LogoutHandler(w http.ResponseWriter, r *http.Request) {
 	cookie, err := r.Cookie("session_id")
 	if err == nil {
 		// Session invalidieren
+		session := services.GlobalAuth.GetSessionInfo(cookie.Value)
 		services.GlobalAuth.Logout(cookie.Value)
+		if session != nil {
+			writeAuditAs(r, &session.UserID, session.Username, "ABMELDUNG", fmt.Sprintf("Benutzer %s abgemeldet", session.Username), nil, nil)
+		}
 	}
 
 	// Session-Cookie löschen
@@ -228,6 +266,12 @@ func ChangePasswordHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// Sonst bliebe ein Initialpasswort gültig, das andere kennen.
+		if newPassword == currentPassword {
+			showProfileWithError(w, r, "Das neue Passwort muss sich vom aktuellen unterscheiden", session)
+			return
+		}
+
 		wasInitialPassword := user.MustChangePassword
 
 		// Change password
@@ -239,13 +283,13 @@ func ChangePasswordHandler(w http.ResponseWriter, r *http.Request) {
 		// Initial-Zugangsdaten nicht länger auf der Login-Seite anzeigen
 		if wasInitialPassword {
 			services.ClearInitialAdminCredentials()
-			services.GlobalAuth.ClearMustChangePassword(session.ID)
 		}
 
 		// Invalidate all other sessions for this user
 		services.GlobalAuth.InvalidateOtherUserSessions(user.ID, session.ID)
 
-		log.Printf("Passwort geändert für Benutzer: %s", user.Username)
+		writeAudit(r, "PASSWORT_GEAENDERT", fmt.Sprintf("Benutzer %s hat das eigene Passwort geändert", user.Username), nil, nil)
+		log.Printf("Passwort geändert für Benutzer: %q", user.Username)
 
 		// Redirect with success message
 		http.Redirect(w, r, "/profile?success=password_changed", http.StatusSeeOther)
@@ -299,6 +343,11 @@ func AdminUserEditHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			if err := models.ValidateUsername(username); err != nil {
+				showUserEditWithError(w, r, user, err.Error())
+				return
+			}
+
 			// Check if username is taken by another user
 			if username != user.Username && models.UserExists(username) {
 				showUserEditWithError(w, r, user, "Benutzername bereits vergeben")
@@ -324,13 +373,13 @@ func AdminUserEditHandler(w http.ResponseWriter, r *http.Request) {
 			}
 
 			if err := models.UpdateUser(userID, username, email, role, active); err != nil {
-				showUserEditWithError(w, r, user, "Fehler beim Aktualisieren des Benutzers")
+				showUserEditWithError(w, r, user, userChangeError(err, "Fehler beim Aktualisieren des Benutzers"))
 				return
 			}
 
-			if role != user.Role {
-				// Rechte aendern sich erst nach erneuter Anmeldung, weil die
-				// Rolle in der Session steckt.
+			if role != user.Role || !active || username != user.Username {
+				// Neu anmelden mit neuem Namen oder neuen Rechten. Maßgeblich ist
+				// die Datenbank, jede Anfrage gleicht sie ab (ValidateSession).
 				services.GlobalAuth.InvalidateUserSessions(userID)
 			}
 
@@ -339,7 +388,7 @@ func AdminUserEditHandler(w http.ResponseWriter, r *http.Request) {
 				map[string]interface{}{"username": user.Username, "email": user.Email, "rolle": user.Role, "aktiv": user.Active},
 				map[string]interface{}{"username": username, "email": email, "rolle": role, "aktiv": active})
 
-			log.Printf("Benutzer aktualisiert: %s (Role: %s, Active: %v)", username, role, active)
+			log.Printf("Benutzer aktualisiert: %q (Role: %s, Active: %v)", username, role, active)
 			http.Redirect(w, r, "/admin/users?success=user_updated", http.StatusSeeOther)
 			return
 
@@ -376,7 +425,7 @@ func AdminUserEditHandler(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("Passwort für Benutzer %s zurückgesetzt (Änderung beim nächsten Login erzwungen)", user.Username),
 				nil, map[string]interface{}{"benutzer": user.Username, "benutzer_id": user.ID})
 
-			log.Printf("Passwort zurückgesetzt für Benutzer: %s", user.Username)
+			log.Printf("Passwort zurückgesetzt für Benutzer: %q", user.Username)
 			http.Redirect(w, r, "/admin/users?success=password_reset", http.StatusSeeOther)
 			return
 
@@ -387,7 +436,7 @@ func AdminUserEditHandler(w http.ResponseWriter, r *http.Request) {
 			}
 
 			if err := models.DeactivateUser(userID); err != nil {
-				showUserEditWithError(w, r, user, "Fehler beim Deaktivieren des Benutzers")
+				showUserEditWithError(w, r, user, userChangeError(err, "Fehler beim Deaktivieren des Benutzers"))
 				return
 			}
 
@@ -398,7 +447,7 @@ func AdminUserEditHandler(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("Benutzer %s deaktiviert", user.Username),
 				map[string]interface{}{"aktiv": true}, map[string]interface{}{"aktiv": false, "benutzer": user.Username})
 
-			log.Printf("Benutzer deaktiviert: %s", user.Username)
+			log.Printf("Benutzer deaktiviert: %q", user.Username)
 			http.Redirect(w, r, "/admin/users?success=user_deactivated", http.StatusSeeOther)
 			return
 
@@ -412,7 +461,7 @@ func AdminUserEditHandler(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("Benutzer %s reaktiviert", user.Username),
 				map[string]interface{}{"aktiv": false}, map[string]interface{}{"aktiv": true, "benutzer": user.Username})
 
-			log.Printf("Benutzer reaktiviert: %s", user.Username)
+			log.Printf("Benutzer reaktiviert: %q", user.Username)
 			http.Redirect(w, r, "/admin/users?success=user_reactivated", http.StatusSeeOther)
 			return
 		}
@@ -447,6 +496,11 @@ func AdminUsersHandlerEnhanced(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if err := models.ValidateUsername(username); err != nil {
+			showUsersListWithError(w, r, err.Error())
+			return
+		}
+
 		if models.UserExists(username) {
 			showUsersListWithError(w, r, "Benutzername bereits vergeben")
 			return
@@ -476,7 +530,7 @@ func AdminUsersHandlerEnhanced(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("Benutzer %s mit Rolle %s angelegt", username, userRole),
 			nil, map[string]interface{}{"benutzer": username, "benutzer_id": created.ID, "email": email, "rolle": string(userRole)})
 
-		log.Printf("Neuer Benutzer erstellt: %s (Role: %s)", username, userRole)
+		log.Printf("Neuer Benutzer erstellt: %q (Role: %s)", username, userRole)
 		http.Redirect(w, r, "/admin/users?success=user_created", http.StatusSeeOther)
 		return
 	}
@@ -542,6 +596,15 @@ func showProfileWithError(w http.ResponseWriter, r *http.Request, errorMsg strin
 	}))
 }
 
+// userChangeError nennt den Grund, wenn der letzte Administrator betroffen ist.
+func userChangeError(err error, fallback string) string {
+	if errors.Is(err, models.ErrLastActiveAdmin) {
+		return "Der letzte aktive Administrator kann nicht deaktiviert oder herabgestuft werden"
+	}
+	log.Printf("ERROR: %s: %v", fallback, err)
+	return fallback
+}
+
 func showUserEditWithError(w http.ResponseWriter, r *http.Request, user *models.User, errorMsg string) {
 	tmpl := template.Must(LoadTemplateWithFuncs(adminUsersTemplateFuncMap(), "templates/layout.html", "templates/admin_user_edit.html"))
 	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
@@ -559,10 +622,14 @@ func showUsersListWithError(w http.ResponseWriter, r *http.Request, errorMsg str
 
 	tmpl := template.Must(LoadTemplateWithFuncs(adminUsersTemplateFuncMap(), "templates/layout.html", "templates/admin_users.html"))
 	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
-		"Title":             "Benutzerverwaltung",
-		"Users":             users,
-		"ActiveSessions":    activeSessions,
-		"Error":             errorMsg,
+		"Title":          "Benutzerverwaltung",
+		"Users":          users,
+		"ActiveSessions": activeSessions,
+		"Error":          errorMsg,
+		// Eingaben beibehalten, außer dem Passwort
+		"FormUsername":      r.FormValue("username"),
+		"FormEmail":         r.FormValue("email"),
+		"FormRole":          r.FormValue("role"),
 		"RoleOptions":       models.GetAllRoles(),
 		"PermissionCatalog": models.PermissionCatalog(),
 	}))
@@ -586,6 +653,7 @@ func adminUsersTemplateFuncMap() template.FuncMap {
 		"isBackoffice": func(role string) bool {
 			return models.IsBackofficeRole(role)
 		},
+		"isLastActiveAdmin": models.IsLastActiveAdmin,
 	}
 }
 
@@ -601,9 +669,15 @@ func loadTrustedProxyIPs() map[string]bool {
 	}
 	for _, ip := range strings.Split(raw, ",") {
 		ip = strings.TrimSpace(ip)
-		if ip != "" {
-			trusted[ip] = true
+		if ip == "" {
+			continue
 		}
+		parsed := net.ParseIP(ip)
+		if parsed == nil {
+			log.Printf("⚠️  TRUSTED_PROXY_IPS: %q ist keine IP-Adresse und wird ignoriert", ip)
+			continue
+		}
+		trusted[parsed.String()] = true
 	}
 	return trusted
 }
@@ -617,18 +691,35 @@ func remoteHost(remoteAddr string) string {
 	return host
 }
 
+// getClientIP ermittelt die Adresse des Clients. Proxys hängen die Adresse ihres
+// Gegenübers rechts an X-Forwarded-For an, alles links davon kann der Client
+// selbst mitgeschickt haben. Maßgeblich ist deshalb der erste Eintrag von rechts,
+// der kein vertrauenswürdiger Proxy ist.
 func getClientIP(r *http.Request) string {
 	directIP := remoteHost(r.RemoteAddr)
+	if ip := net.ParseIP(directIP); ip != nil {
+		directIP = ip.String() // einheitliche Schreibweise, z.B. ohne ::ffff:
+	}
 
 	// X-Forwarded-For / X-Real-IP nur vertrauen, wenn der direkte Peer ein
 	// vertrauenswürdiger Proxy ist (via TRUSTED_PROXY_IPS konfiguriert).
-	if trustedProxyIPs()[directIP] {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			return strings.TrimSpace(strings.Split(xff, ",")[0])
+	if trusted := trustedProxyIPs(); trusted[directIP] {
+		// X-Real-IP zählt nur, wenn der Proxy kein X-Forwarded-For setzt, und
+		// wird dann wie eine Kette mit einem Eintrag behandelt.
+		chain := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+		if chain == "" {
+			chain = r.Header.Get("X-Real-IP")
 		}
 
-		if xri := r.Header.Get("X-Real-IP"); xri != "" {
-			return strings.TrimSpace(xri)
+		hops := strings.Split(chain, ",")
+		for i := len(hops) - 1; i >= 0; i-- {
+			ip := net.ParseIP(strings.TrimSpace(hops[i]))
+			if ip == nil {
+				break
+			}
+			if !trusted[ip.String()] {
+				return ip.String()
+			}
 		}
 	}
 

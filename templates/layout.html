@@ -220,16 +220,10 @@
     <!-- Session-Ablaufwarnung (JavaScript) -->
     {{if .Session}}
     <script>
-    // Nicht-blockierendes Warnbanner nach 23 Stunden (ersetzt frueheres
-    // blockierendes confirm()). Der bisherige fetch('/profile') im
-    // Bestaetigungsfall ist ersatzlos gestrichen: er hat die Sitzung nicht
-    // verlaengert. Das Session-Cookie bekommt ein fixes MaxAge (24h, siehe
-    // SetSessionCookie in middleware/auth_middleware.go) und wird nur beim
-    // Login neu gesetzt; serverseitig aktualisiert ValidateSession
-    // (services/auth_service.go) das LastSeen-Feld ohnehin bei jeder
-    // authentifizierten Anfrage. Der Fetch war also wirkungslose Mehrarbeit,
-    // kein Verlaengerungs-Mechanismus - ein normaler Klick haette denselben
-    // (Nicht-)Effekt gehabt.
+    // Nicht-blockierendes Warnbanner eine Stunde vor dem Ende der Sitzung. Die
+    // Restlaufzeit kommt vom Server (WarnDelayMillis in
+    // services/auth_service.go): 24 Stunden ab diesem Seitenaufruf, begrenzt
+    // durch die Hoechstdauer. Jeder Seitenaufruf verlaengert Sitzung und Cookie.
     setTimeout(function () {
         var nav = document.querySelector('.navbar');
         if (!nav) return;
@@ -243,7 +237,7 @@
             '<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Schließen"></button>' +
             '</div>';
         nav.insertAdjacentElement('afterend', banner);
-    }, 23 * 60 * 60 * 1000); // 23 Stunden
+    }, {{.Session.WarnDelayMillis}});
     </script>
     {{end}}
 </body>

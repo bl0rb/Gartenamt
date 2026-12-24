@@ -12,6 +12,7 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"github.com/bl0rb/gartenamt/middleware"
 	"github.com/bl0rb/gartenamt/models"
 	"github.com/bl0rb/gartenamt/services"
 )
@@ -265,13 +266,23 @@ func handleDatabaseRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Die Sitzungen verweisen auf Konten der ersetzten Datenbank: unter
+	// derselben ID kann dort jemand anderes stehen, mit einer anderen Rolle.
+	services.GlobalAuth.InvalidateAllSessions()
+
 	// Ein Restore ersetzt die gesamte Datenbank samt Benutzertabelle - das ist
-	// der eingriffsstärkste Vorgang der Anwendung und gehört ins Protokoll.
-	writeAudit(r, "BACKUP_WIEDERHERGESTELLT",
+	// der eingriffsstärkste Vorgang der Anwendung und gehört ins Protokoll. Der
+	// Akteur steht nur mit Namen darin, seine ID gilt in der neuen Datenbank nicht.
+	username := ""
+	if session := middleware.GetSessionFromContext(r.Context()); session != nil {
+		username = session.Username
+	}
+	writeAuditAs(r, nil, username, "BACKUP_WIEDERHERGESTELLT",
 		"Datenbank aus Backup "+fileHeader.Filename+" wiederhergestellt",
 		map[string]interface{}{"dateiname": fileHeader.Filename, "dateigröße": fileHeader.Size}, nil)
 
-	http.Redirect(w, r, "/admin/backup?success=restore", http.StatusSeeOther)
+	middleware.ClearSessionCookie(w)
+	http.Redirect(w, r, "/login?message=restore", http.StatusSeeOther)
 }
 
 func handleBackupVerify(w http.ResponseWriter, r *http.Request) {
