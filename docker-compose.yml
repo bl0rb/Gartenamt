@@ -1,7 +1,7 @@
 
 services:
   kleingarten:
-    image: gartenamt:${IMAGE_TAG:-1.1.1}
+    image: gartenamt:${IMAGE_TAG:-1.3.0}
     build:
       context: .
       dockerfile: Dockerfile
@@ -15,8 +15,17 @@ services:
     volumes:
       # Mount data directory for persistent database storage
       - gartenamt-data:/data
+      # TLS-Zertifikat persistieren (sonst bei jedem Neuerstellen des
+      # Containers eine neue Browser-Warnung)
+      - gartenamt-certs:/home/gartenamt/.gartenamt
     environment:
       - DB_PATH=/data/kleingarten.db
+      # Aus der .env-Datei neben dieser Compose-Datei (siehe .env.example).
+      # Ohne Wert, damit nicht gesetzte Variablen auch im Container fehlen.
+      - APP_SECRET_KEY
+      - APP_SECRET_KEY_FILE
+      - TLS_EXTRA_HOSTS
+      - TRUSTED_PROXY_IPS
     restart: unless-stopped
     # Optional: add resource limits for NAS deployment
     # deploy:
@@ -27,4 +36,6 @@ services:
 
 volumes:
   gartenamt-data:
+    driver: local
+  gartenamt-certs:
     driver: local

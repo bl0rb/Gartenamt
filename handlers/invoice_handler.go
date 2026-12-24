@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -27,6 +28,54 @@ type invoiceHistoryEntry struct {
 	WasserKosten float64 `json:"wasser_kosten"`
 	StromKosten  float64 `json:"strom_kosten"`
 	TotalKosten  float64 `json:"total_kosten"`
+	Paechter     string  `json:"paechter"`   // Pächter bei der Erfassung, bei verschiedenen alle
+	Unassigned   bool    `json:"unassigned"` // mindestens eine Ablesung ohne Pächter
+}
+
+// paechterErgaenzen übernimmt den Pächter einer Ablesung in die Anzeige.
+func (e *invoiceHistoryEntry) paechterErgaenzen(paechter *models.PaechterStand) {
+	e.Unassigned = e.Unassigned || paechter == nil
+	if name := paechter.Anzeige(); e.Paechter == "" {
+		e.Paechter = name
+	} else if e.Paechter != name {
+		e.Paechter += " / " + name
+	}
+}
+
+// ablesungEingabe ist der Körper einer neuen Ablesung. Zeiger unterscheiden
+// fehlende Werte von 0; eine mitgeschickte id wird nicht übernommen.
+type ablesungEingabe struct {
+	Monat     *int     `json:"monat"`
+	Jahr      *int     `json:"jahr"`
+	Verbrauch *float64 `json:"verbrauch"`
+	Kosten    *float64 `json:"kosten"`
+	Noten     string   `json:"noten"`
+}
+
+// decodeAblesung liest und prüft eine Ablesung. Der Fehlertext ist für die
+// Oberfläche bestimmt. NaN und Unendlich kann JSON nicht darstellen, zu große
+// Zahlen weist der Decoder ab.
+func decodeAblesung(r *http.Request) (*ablesungEingabe, error) {
+	var e ablesungEingabe
+	if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
+		return nil, fmt.Errorf("Die Ablesung enthält ungültige Werte.")
+	}
+	switch {
+	case e.Monat == nil || e.Jahr == nil || e.Verbrauch == nil || e.Kosten == nil:
+		return nil, fmt.Errorf("Bitte Monat, Jahr, Verbrauch und Kosten angeben.")
+	case *e.Monat < 1 || *e.Monat > 12:
+		return nil, fmt.Errorf("Der Monat muss zwischen 1 und 12 liegen.")
+	case *e.Jahr < 2000 || *e.Jahr > 2099:
+		return nil, fmt.Errorf("Das Jahr muss zwischen 2000 und 2099 liegen.")
+	case *e.Verbrauch < 0 || *e.Kosten < 0:
+		return nil, fmt.Errorf("Verbrauch und Kosten dürfen nicht negativ sein.")
+	}
+	return &e, nil
+}
+
+// ablesungText beschreibt eine Ablesung für das Audit-Log.
+func ablesungText(art string, parzelleID, monat, jahr int, verbrauch float64, einheit string, kosten float64) string {
+	return fmt.Sprintf("%seintrag %02d/%d für Parzelle %d (%v %s, %.2f €)", art, monat, jahr, parzelleID, verbrauch, einheit, kosten)
 }
 
 // WasserHandler lists and manages water records for a parzelle
@@ -56,17 +105,23 @@ func WasserHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(records)
 	} else if r.Method == "POST" {
 		// Add/update water record
-		var w_record models.Wasser
-		if err := json.NewDecoder(r.Body).Decode(&w_record); err != nil {
+		eingabe, err := decodeAblesung(r)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
-		w_record.ParzelleID = parzelleID
+		w_record := models.Wasser{ParzelleID: parzelleID, Monat: *eingabe.Monat, Jahr: *eingabe.Jahr,
+			Verbrauch: *eingabe.Verbrauch, Kosten: *eingabe.Kosten, Noten: eingabe.Noten}
 		if err := w_record.Save(); err != nil {
+			if isUniqueConstraintViolation(err) {
+				http.Error(w, fmt.Sprintf("Für %02d/%d ist bereits ein Wassereintrag erfasst. Bitte löschen Sie zuerst den vorhandenen Eintrag.", w_record.Monat, w_record.Jahr), http.StatusConflict)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		writeAudit(r, "WASSER_ANGELEGT", ablesungText("Wasser", w_record.ParzelleID, w_record.Monat, w_record.Jahr, w_record.Verbrauch, "m³", w_record.Kosten)+" angelegt", nil, w_record)
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
@@ -101,17 +156,23 @@ func StromHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(records)
 	} else if r.Method == "POST" {
 		// Add/update electricity record
-		var s_record models.Strom
-		if err := json.NewDecoder(r.Body).Decode(&s_record); err != nil {
+		eingabe, err := decodeAblesung(r)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
-		s_record.ParzelleID = parzelleID
+		s_record := models.Strom{ParzelleID: parzelleID, Monat: *eingabe.Monat, Jahr: *eingabe.Jahr,
+			Verbrauch: *eingabe.Verbrauch, Kosten: *eingabe.Kosten, Noten: eingabe.Noten}
 		if err := s_record.Save(); err != nil {
+			if isUniqueConstraintViolation(err) {
+				http.Error(w, fmt.Sprintf("Für %02d/%d ist bereits ein Stromeintrag erfasst. Bitte löschen Sie zuerst den vorhandenen Eintrag.", s_record.Monat, s_record.Jahr), http.StatusConflict)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		writeAudit(r, "STROM_ANGELEGT", ablesungText("Strom", s_record.ParzelleID, s_record.Monat, s_record.Jahr, s_record.Verbrauch, "kWh", s_record.Kosten)+" angelegt", nil, s_record)
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
@@ -133,10 +194,15 @@ func DeleteWasserHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := models.DeleteWasser(recordID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	record, err := models.GetWasserByID(recordID)
+	if err == nil {
+		err = models.DeleteWasser(recordID)
+	}
+	if err != nil {
+		httpLoeschfehler(w, r, err, "Dieser Wassereintrag ist nicht mehr vorhanden")
 		return
 	}
+	writeAudit(r, "WASSER_GELOESCHT", ablesungText("Wasser", record.ParzelleID, record.Monat, record.Jahr, record.Verbrauch, "m³", record.Kosten)+" gelöscht", record, nil)
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(`{"status": "deleted"}`))
@@ -156,10 +222,15 @@ func DeleteStromHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := models.DeleteStrom(recordID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	record, err := models.GetStromByID(recordID)
+	if err == nil {
+		err = models.DeleteStrom(recordID)
+	}
+	if err != nil {
+		httpLoeschfehler(w, r, err, "Dieser Stromeintrag ist nicht mehr vorhanden")
 		return
 	}
+	writeAudit(r, "STROM_GELOESCHT", ablesungText("Strom", record.ParzelleID, record.Monat, record.Jahr, record.Verbrauch, "kWh", record.Kosten)+" gelöscht", record, nil)
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(`{"status": "deleted"}`))
@@ -191,17 +262,50 @@ func OrganizationSettingsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		switch mode := strings.ToLower(strings.TrimSpace(settings.SMTPTLSMode)); mode {
+		case "", "tls", "ssl", "starttls":
+			settings.SMTPTLSMode = models.NormalizeSMTPTLSMode(mode)
+		default:
+			http.Error(w, "Der Sicherheitsmodus muss TLS / SSL oder STARTTLS sein.", http.StatusBadRequest)
+			return
+		}
+
+		vorher, err := models.GetOrganizationSettings()
+		if err != nil {
+			httpLadefehler(w, r, err, "")
+			return
+		}
+		// Save leert die Passwortfelder.
+		smtpPasswortNeu, imapPasswortNeu := settings.SMTPPassword != "", settings.IMAPPassword != ""
 		if err := settings.Save(); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-
-		log.Printf("✅ Organization settings updated by admin")
+		auditEinstellungen(r, vorher, smtpPasswortNeu, imapPasswortNeu)
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(settings)
 	}
+}
+
+// auditEinstellungen protokolliert geänderte Vereins- und Maileinstellungen.
+// GetOrganizationSettings liefert keine Passwörter; festgehalten wird nur, ob
+// eines neu gesetzt wurde.
+func auditEinstellungen(r *http.Request, vorher *models.OrganizationSettings, smtpPasswortNeu, imapPasswortNeu bool) {
+	nachher, err := models.GetOrganizationSettings()
+	if err != nil {
+		log.Printf("ERROR: Einstellungen für das Audit-Log nicht lesbar: %v", err)
+	}
+	beschreibung := "Vereins- und Maileinstellungen gespeichert (" + auditAenderungen(vorher, nachher) + ")"
+	if smtpPasswortNeu {
+		beschreibung += ", SMTP-Passwort neu gesetzt"
+	}
+	if imapPasswortNeu {
+		beschreibung += ", IMAP-Passwort neu gesetzt"
+	}
+	writeAudit(r, "EINSTELLUNGEN_GEAENDERT", beschreibung, vorher, map[string]interface{}{
+		"einstellungen": nachher, "smtp_passwort_geaendert": smtpPasswortNeu, "imap_passwort_geaendert": imapPasswortNeu})
 }
 
 // InvoicePreviewHandler generates a preview of an invoice (for display before printing)
@@ -225,19 +329,41 @@ func InvoicePreviewHandler(w http.ResponseWriter, r *http.Request) {
 	// Get parzelle
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
-		http.Error(w, "Parzelle not found", http.StatusNotFound)
+		httpLadefehler(w, r, err, "Parzelle not found")
 		return
 	}
 
 	// Get organization settings
 	org, err := models.GetOrganizationSettings()
 	if err != nil {
-		log.Printf("⚠️  Could not load organization settings: %v", err)
+		httpLadefehler(w, r, err, "")
+		return
+	}
+
+	// Wie im PDF gilt der Pächter bei der Erfassung. Ohne Ablesung für den
+	// Zeitraum gibt es noch keine Rechnung, dann steht dort der heutige.
+	paechter := parzelle.PaechterStand()
+	monat, monatErr := strconv.Atoi(month)
+	jahr, jahrErr := strconv.Atoi(year)
+	if monatErr == nil && jahrErr == nil {
+		data, err := services.LoadInvoiceDocumentData(parzelleID, monat, jahr, invoiceType)
+		if errors.Is(err, services.ErrVerschiedenePaechter) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if err != nil {
+			httpLadefehler(w, r, err, "")
+			return
+		}
+		if data.Wasser != nil && invoiceType != "strom" || data.Strom != nil && invoiceType != "wasser" {
+			paechter = data.Paechter
+		}
 	}
 
 	// Build invoice data
 	invoiceData := map[string]interface{}{
 		"parzelle":     parzelle,
+		"paechter":     paechter,
 		"organization": org,
 		"month":        month,
 		"year":         year,
@@ -265,7 +391,7 @@ func InvoiceHistoryHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
-		http.Error(w, "Parzelle not found", http.StatusNotFound)
+		httpLadefehler(w, r, err, "Parzelle not found")
 		return
 	}
 
@@ -319,11 +445,15 @@ func InvoicePDFDownloadHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
-		http.Error(w, "Parzelle not found", http.StatusNotFound)
+		httpLadefehler(w, r, err, "Parzelle not found")
 		return
 	}
 
 	pdfData, err := services.LoadInvoiceDocumentData(parzelleID, month, year, invoiceType)
+	if errors.Is(err, services.ErrVerschiedenePaechter) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
 		http.Error(w, "Rechnungsdaten konnten nicht geladen werden", http.StatusInternalServerError)
 		return
@@ -441,6 +571,7 @@ func buildInvoiceHistory(parzelleID int) ([]invoiceHistoryEntry, error) {
 			index[key] = entry
 		}
 		entry.HasWasser = true
+		entry.paechterErgaenzen(record.Paechter)
 		entry.WasserKosten = record.Kosten
 		entry.TotalKosten = entry.WasserKosten + entry.StromKosten
 	}
@@ -453,6 +584,7 @@ func buildInvoiceHistory(parzelleID int) ([]invoiceHistoryEntry, error) {
 			index[key] = entry
 		}
 		entry.HasStrom = true
+		entry.paechterErgaenzen(record.Paechter)
 		entry.StromKosten = record.Kosten
 		entry.TotalKosten = entry.WasserKosten + entry.StromKosten
 	}

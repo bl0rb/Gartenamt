@@ -87,6 +87,14 @@
                         </div>
                         {{end}}
 
+                        {{if eq (index . "message") "restore"}}
+                        <div class="alert alert-success" role="alert">
+                            <i class="fas fa-check-circle"></i>
+                            Die Datenbank wurde wiederhergestellt. Bitte melden Sie sich mit einem Konto
+                            aus dem Backup neu an.
+                        </div>
+                        {{end}}
+
                         {{if .InitialPassword}}
                         <div class="alert alert-warning" role="alert">
                             <strong><i class="fas fa-key"></i> Erste Anmeldung</strong><br>
@@ -107,7 +115,7 @@
                             
                             <div class="form-floating">
                                 <input type="text" class="form-control" id="username" name="username" 
-                                       placeholder="Benutzername" value="{{.Username}}" required autofocus>
+                                       placeholder="Benutzername" value="{{.Username}}" maxlength="128" required autofocus>
                                 <label for="username">
                                     <i class="fas fa-user me-2"></i>Benutzername
                                 </label>

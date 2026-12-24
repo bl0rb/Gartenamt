@@ -310,7 +310,7 @@
                     <tr>
                         <td>
                             <div class="setting-label">IBAN</div>
-                            <div class="setting-meta">Kontodaten für Rechnungen</div>
+                            <div class="setting-meta">Erscheint mit Verwendungszweck auf Rechnungen</div>
                         </td>
                         <td><input type="text" id="iban" name="iban"></td>
                         <td>Optional</td>
@@ -336,7 +336,7 @@
                     <tr>
                         <td>
                             <div class="setting-label">Steuernummer</div>
-                            <div class="setting-meta">Für Belege und Nachweise</div>
+                            <div class="setting-meta">Erscheint auf Rechnungen</div>
                         </td>
                         <td><input type="text" id="steuernummer" name="steuernummer"></td>
                         <td>Optional</td>
@@ -344,7 +344,7 @@
                     <tr>
                         <td>
                             <div class="setting-label">Registernummer / Vereinsnummer</div>
-                            <div class="setting-meta">Offizielle Registrierung</div>
+                            <div class="setting-meta">Erscheint auf Rechnungen</div>
                         </td>
                         <td><input type="text" id="registernummer" name="registernummer"></td>
                         <td>Optional</td>
@@ -352,10 +352,10 @@
                     <tr>
                         <td>
                             <div class="setting-label">Logo-Pfad</div>
-                            <div class="setting-meta">Logo für Rechnungen</div>
+                            <div class="setting-meta">Derzeit ohne Wirkung: Rechnungen enthalten kein Logo</div>
                         </td>
                         <td><input type="text" id="logo_path" name="logo_path" placeholder="/static/images/logo.png"></td>
-                        <td>Pfad im System</td>
+                        <td>Wird nur gespeichert</td>
                     </tr>
 
                     <tr class="section-row" id="section-smtp"><td colspan="3">SMTP Versand</td></tr>
@@ -487,14 +487,21 @@
 <script>
     function showMessage(msg, type) {
         const msgEl = document.getElementById('message');
-        msgEl.innerHTML = `<div class="${type}-message">${msg}</div>`;
-        setTimeout(() => msgEl.innerHTML = '', 5000);
+        const box = document.createElement('div');
+        box.className = `${type}-message`;
+        box.textContent = msg;
+        msgEl.replaceChildren(box);
+        setTimeout(() => msgEl.replaceChildren(), 5000);
     }
 
+    // Erst nach erfolgreichem Laden darf gespeichert werden - ein leer
+    // gebliebenes Formular würde sonst die vorhandenen Angaben überschreiben.
+    let settingsLoaded = false;
+
     window.addEventListener('load', () => {
-        fetch('/admin/organization-settings')
-            .then(r => r.json())
+        fetchJSON('/admin/organization-settings')
             .then(org => {
+                settingsLoaded = true;
                 if (!org || !org.id) {
                     return;
                 }
@@ -527,7 +534,7 @@
                 document.getElementById('logo_path').value = org.logo_path || '';
             })
             .catch(e => {
-                showMessage(`Fehler beim Laden der Organisationsdaten: ${e}`, 'error');
+                showMessage(`Fehler beim Laden der Organisationsdaten: ${e.message}`, 'error');
             });
 
         document.querySelectorAll('.settings-nav .button').forEach(button => {
@@ -552,6 +559,11 @@
 
     document.getElementById('organizationForm').addEventListener('submit', (e) => {
         e.preventDefault();
+
+        if (!settingsLoaded) {
+            showMessage('Die gespeicherten Einstellungen sind nicht geladen. Bitte die Seite neu laden, bevor Sie speichern.', 'error');
+            return;
+        }
 
         const org = {
             name: document.getElementById('name').value,
@@ -582,18 +594,17 @@
             logo_path: document.getElementById('logo_path').value
         };
 
-        fetch('/admin/organization-settings', {
+        fetchJSON('/admin/organization-settings', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(org)
         })
-        .then(r => r.json())
         .then(() => {
             showMessage('Organisationsdaten gespeichert', 'success');
             document.getElementById('smtp_password').value = '';
             document.getElementById('imap_password').value = '';
         })
-        .catch(e => showMessage(`Fehler: ${e}`, 'error'));
+        .catch(e => showMessage(`Fehler: ${e.message}`, 'error'));
     });
 </script>
 {{end}}

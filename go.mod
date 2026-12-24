@@ -1,6 +1,6 @@
 module github.com/bl0rb/gartenamt
 
-go 1.26.6
+go 1.26.12
 
 require (
 	fyne.io/systray v1.12.2

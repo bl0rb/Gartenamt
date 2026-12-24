@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"strings"
 )
 
 // Versioniertes Migrationssystem:
@@ -33,6 +34,9 @@ var migrations = []migration{
 	{Version: 2, Name: "legacy_column_upgrades", Apply: migrateLegacyColumns},
 	{Version: 3, Name: "users_must_change_password", Apply: migrateMustChangePassword},
 	{Version: 4, Name: "audit_log_description", Apply: migrateAuditLogDescription},
+	{Version: 5, Name: "null_text_columns", Apply: migrateNullTextColumns},
+	{Version: 6, Name: "email_logs_zeitraum", Apply: migrateEmailLogsZeitraum},
+	{Version: 7, Name: "paechterbezug", Apply: migratePaechterbezug},
 }
 
 // applyPendingMigrations führt alle noch nicht angewendeten Migrationen aus.
@@ -409,6 +413,85 @@ func migrateAuditLogDescription(tx *sql.Tx) error {
 	}
 
 	_, err = tx.Exec("ALTER TABLE audit_log ADD COLUMN description TEXT")
+	return err
+}
+
+// migrateNullTextColumns ersetzt NULL durch leeren Text in den Spalten, die
+// ohne Vorgabewert nachträglich ergänzt (migrateLegacyColumns) oder vom
+// früheren CSV-Import geleert wurden. Die Anwendung kennt für diese Felder keinen
+// Unterschied zwischen "NULL" und "leer". Alle übrigen Werte bleiben unberührt.
+func migrateNullTextColumns(tx *sql.Tx) error {
+	tables := []struct {
+		name    string
+		columns []string
+	}{
+		{"parzellen", []string{"paechter_name", "email", "telefon", "paechter_strasse", "paechter_hausnr",
+			"paechter_plz", "paechter_ort", "paechter_adress", "notizen"}},
+		{"organization_settings", []string{"strasse", "hausnummer", "plz", "ort", "telefon", "email", "website",
+			"iban", "bic", "kontoinhaber", "smtp_host", "smtp_username", "smtp_password_enc",
+			"smtp_from_address", "smtp_from_name", "smtp_tls_mode", "imap_host", "imap_username",
+			"imap_password_enc", "steuernummer", "registernummer", "logo_path"}},
+		{"email_logs", []string{"message"}},
+	}
+
+	for _, table := range tables {
+		for _, column := range table.columns {
+			if _, err := tx.Exec(fmt.Sprintf(`UPDATE %s SET %s = '' WHERE %s IS NULL`, table.name, column, column)); err != nil {
+				return fmt.Errorf("NULL-Werte in %s.%s konnten nicht ersetzt werden: %w", table.name, column, err)
+			}
+		}
+	}
+	return nil
+}
+
+// migrateEmailLogsZeitraum ergänzt den Rechnungszeitraum im Mailverlauf, damit
+// bereits versendete Rechnungen vor einem erneuten Versand erkannt werden.
+// Vorhandene Einträge bleiben NULL: Ihr Zeitraum ist nicht überliefert.
+func migrateEmailLogsZeitraum(tx *sql.Tx) error {
+	for _, column := range []string{"monat", "jahr"} {
+		exists, err := columnExists(tx, "email_logs", column)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		if _, err := tx.Exec("ALTER TABLE email_logs ADD COLUMN " + column + " INTEGER"); err != nil {
+			return fmt.Errorf("spalte email_logs.%s konnte nicht ergänzt werden: %w", column, err)
+		}
+	}
+	return nil
+}
+
+// migratePaechterbezug ergänzt den Pächter je Vorgang, den Zeitpunkt des
+// letzten Pächterwechsels und den Schutz der Wertermittlungen vor doppeltem und
+// veraltetem Speichern. Vorhandene Vorgänge bleiben ohne Pächter (NULL): Wem sie
+// gehören, ist nicht überliefert und wird nicht aus dem heutigen Pächter geraten.
+func migratePaechterbezug(tx *sql.Tx) error {
+	columns := [][2]string{
+		{"parzellen", "paechter_seit DATETIME"},
+		{"wertermittlungen", "version INTEGER NOT NULL DEFAULT 1"},
+		{"wertermittlungen", "vorgang TEXT"},
+	}
+	for _, table := range []string{"wasser", "strom", "inspektionen", "wertermittlungen"} {
+		for _, column := range []string{"paechter_name TEXT", "paechter_adresse TEXT", "paechter_email TEXT"} {
+			columns = append(columns, [2]string{table, column})
+		}
+	}
+	for _, c := range columns {
+		name, _, _ := strings.Cut(c[1], " ")
+		exists, err := columnExists(tx, c[0], name)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		if _, err := tx.Exec("ALTER TABLE " + c[0] + " ADD COLUMN " + c[1]); err != nil {
+			return fmt.Errorf("spalte %s.%s konnte nicht ergänzt werden: %w", c[0], name, err)
+		}
+	}
+	_, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_wertermittlungen_vorgang ON wertermittlungen(vorgang)`)
 	return err
 }
 

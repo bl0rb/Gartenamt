@@ -22,8 +22,18 @@
                 {{if eq .KeySuccess "acknowledged"}}
                 <div class="alert alert-success" role="alert">Schlüssel als gesichert bestätigt.</div>
                 {{end}}
-                {{if .KeyError}}
-                <div class="alert alert-danger" role="alert">Schlüssel-Aktion fehlgeschlagen ({{.KeyError}}).</div>
+                {{if eq .KeyError "reveal_limit"}}
+                <div class="alert alert-danger" role="alert">Der Schlüssel wurde bereits dreimal angezeigt. Er liegt weiterhin
+                    in der unten genannten Quelle auf dem Server.</div>
+                {{else if .KeyError}}
+                <div class="alert alert-danger" role="alert">Schlüssel-Aktion fehlgeschlagen. Die Ursache steht im Log und im Audit-Log.</div>
+                {{end}}
+                {{with .BackupKeyState.PreviousFingerprint}}
+                <div class="alert alert-warning" role="alert">
+                    <strong>Der hinterlegte Schlüssel ist neu.</strong> Zuletzt wurde hier der Schlüssel mit dem Fingerprint
+                    <code>{{.}}</code> verwendet. Backups und gespeicherte Mail-Passwörter von damals sind nur mit ihm lesbar.
+                    Sichern Sie auch den neuen Schlüssel.
+                </div>
                 {{end}}
 
                 <div class="row g-3">
@@ -33,6 +43,8 @@
                             <div class="mb-2"><code>{{.BackupKeyState.Fingerprint}}</code></div>
                             <div class="small text-muted mb-1">Quelle</div>
                             <div class="mb-2">{{.BackupKeyState.Source}}</div>
+                            <div class="small text-muted mb-1">Als gesichert bestätigt</div>
+                            <div class="mb-2">{{if .BackupKeyState.Acknowledged}}Ja{{else}}Nein{{end}}</div>
                             <div class="small text-muted mb-1">Anzeigen verbleibend</div>
                             <div>
                                 <span class="badge bg-secondary">{{.BackupKeyState.RevealsRemaining}} von 3</span>

@@ -3,9 +3,12 @@ package handlers
 import (
 	"fmt"
 	"github.com/bl0rb/gartenamt/models"
+	"github.com/bl0rb/gartenamt/services"
 	"html/template"
+	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -61,7 +64,7 @@ func checkedMangelNrs(r *http.Request) map[int]bool {
 // statt sie bei einem Speicherfehler zu verwerfen.
 func renderInspektionForm(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle, errMsg string) {
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/inspektion.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":                "Inspektion - Parzelle " + parzelle.Nummer,
 		"Parzelle":             parzelle,
 		"Inspektion":           nil,
@@ -70,9 +73,38 @@ func renderInspektionForm(w http.ResponseWriter, r *http.Request, parzelle *mode
 		"Today":                time.Now().Format("2006-01-02"),
 		"WeitereAuflagen":      r.FormValue("weitere_auflagen"),
 		"FristValue":           r.FormValue("frist"),
+		"KeineToiletten":       r.FormValue("keine_toiletten") == "true",
 		"AuflagenErfuellt":     r.FormValue("auflagen_erfuellt") == "true",
 		"ParzellenBasePath":    parzellenBasePath(r),
 	}))
+}
+
+// inspektionPruefen liefert die Meldung zur verletzten Regel oder "". Dieselbe
+// Regel prüft das Skript in templates/inspektion.html vor dem Absenden.
+func inspektionPruefen(i *models.Inspektion) string {
+	hatAuflagen := len(i.Maengel) > 0 || i.WeitereAuflagen != ""
+	switch {
+	case !i.AuflagenErfuellt && !hatAuflagen:
+		return "Bitte wählen Sie entweder \"einwandfreier Zustand\" oder mindestens einen Mangel aus, oder tragen Sie weitere Auflagen ein."
+	case i.AuflagenErfuellt && hatAuflagen:
+		return "Ein einwandfreier Zustand schließt Mängel und weitere Auflagen aus."
+	case len(i.Maengel) > 0 && i.Frist == nil:
+		return "Bei festgestellten Mängeln ist eine Frist zur Mängelbeseitigung erforderlich."
+	}
+	return ""
+}
+
+// aktuelleInspektion liefert die jüngste Inspektion des laufenden
+// Pachtverhältnisses, nil wenn es keine gibt.
+func aktuelleInspektion(parzelle *models.Parzelle) (*models.Inspektion, error) {
+	inspektion, err := models.GetInspektionByParzelleID(parzelle.ID)
+	if err != nil {
+		return nil, lesefehler(err)
+	}
+	if !parzelle.BetrifftHeutigenPaechter(inspektion.Datum) {
+		return nil, nil
+	}
+	return inspektion, nil
 }
 
 func InspektionHandler(w http.ResponseWriter, r *http.Request) {
@@ -88,20 +120,28 @@ func InspektionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	parzelle, err := models.GetParzelleByID(parzelleID)
+	if err != nil {
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
+		return
+	}
+
 	if r.Method == "POST" {
 		inspektion := &models.Inspektion{
-			ParzelleID: parzelleID,
-			Datum:      time.Now(),
-		}
-
-		if r.FormValue("auflagen_erfuellt") == "true" {
-			inspektion.AuflagenErfuellt = true
+			ParzelleID:       parzelleID,
+			Datum:            time.Now(),
+			AuflagenErfuellt: r.FormValue("auflagen_erfuellt") == "true",
+			WeitereAuflagen:  strings.TrimSpace(r.FormValue("weitere_auflagen")),
+			KeineToiletten:   r.FormValue("keine_toiletten") == "true",
 		}
 
 		if frist := r.FormValue("frist"); frist != "" {
-			if t, err := time.Parse("2006-01-02", frist); err == nil {
-				inspektion.Frist = &t
+			t, err := time.Parse("2006-01-02", frist)
+			if err != nil {
+				renderInspektionForm(w, r, parzelle, "Die Frist zur Mängelbeseitigung ist kein gültiges Datum.")
+				return
 			}
+			inspektion.Frist = &t
 		}
 
 		var maengel []models.Mangel
@@ -113,12 +153,13 @@ func InspektionHandler(w http.ResponseWriter, r *http.Request) {
 
 		inspektion.Maengel = maengel
 
+		if meldung := inspektionPruefen(inspektion); meldung != "" {
+			renderInspektionForm(w, r, parzelle, meldung)
+			return
+		}
+
 		if err := inspektion.Save(); err != nil {
-			parzelle, pErr := models.GetParzelleByID(parzelleID)
-			if pErr != nil {
-				RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
-				return
-			}
+			log.Printf("ERROR: Inspektion der Parzelle %d: %v", parzelleID, err)
 			renderInspektionForm(w, r, parzelle, "Die Inspektion konnte nicht gespeichert werden. Bitte versuchen Sie es erneut.")
 			return
 		}
@@ -127,16 +168,14 @@ func InspektionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parzelle, err := models.GetParzelleByID(parzelleID)
+	inspektion, err := aktuelleInspektion(parzelle)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "")
 		return
 	}
 
-	inspektion, _ := models.GetInspektionByParzelleID(parzelleID)
-
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/inspektion.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":                "Inspektion - Parzelle " + parzelle.Nummer,
 		"Parzelle":             parzelle,
 		"Inspektion":           inspektion,
@@ -146,23 +185,35 @@ func InspektionHandler(w http.ResponseWriter, r *http.Request) {
 	}))
 }
 
+// pdfPaechter druckt die Zeile zum Pächter in den Stammdatenblock der
+// Protokolle. Die Schrift steht auf der fetten Beschriftung.
+func pdfPaechter(pdf *gofpdf.Fpdf, tr func(string) string, paechter *models.PaechterStand) {
+	if paechter == nil {
+		pdf.Cell(87, 5, tr(models.PaechterNichtErfasst))
+		return
+	}
+	pdf.Cell(22, 5, tr("Pächter:"))
+	pdf.SetFont("Arial", "", 9)
+	pdf.Cell(65, 5, tr(paechter.Name))
+}
+
 func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
 	inspektion, err := models.GetInspektionByID(id)
 	if err != nil {
 		// Gestylte Fehlerseite wie beim Wertermittlungs-Pendant — ein
 		// veralteter Protokoll-Link fällt sonst aus dem Layout.
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Inspektion wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Inspektion wurde nicht gefunden.")
 		return
 	}
 
 	parzelle, err := models.GetParzelleByID(inspektion.ParzelleID)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 
 	pdf := gofpdf.New("P", "mm", "A4", "")
-	tr := pdf.UnicodeTranslatorFromDescriptor("")
+	tr := services.PDFTranslator(pdf)
 
 	// Footer
 	pdf.SetFooterFunc(func() {
@@ -217,9 +268,7 @@ func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
 	if inspektion.Frist != nil {
 		pdf.SetFont("Arial", "B", 9)
 		pdf.SetXY(leftX+3, 47)
-		pdf.Cell(22, 5, tr("Pächter:"))
-		pdf.SetFont("Arial", "", 9)
-		pdf.Cell(65, 5, tr(parzelle.PaechterName))
+		pdfPaechter(pdf, tr, inspektion.Paechter)
 	}
 
 	// Rechte Spalte
@@ -240,9 +289,7 @@ func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
 	if inspektion.Frist == nil {
 		pdf.SetFont("Arial", "B", 9)
 		pdf.SetXY(leftX+3, 47)
-		pdf.Cell(22, 5, tr("Pächter:"))
-		pdf.SetFont("Arial", "", 9)
-		pdf.Cell(65, 5, tr(parzelle.PaechterName))
+		pdfPaechter(pdf, tr, inspektion.Paechter)
 	}
 
 	// ── Mängelliste ─────────────────────────────────────────────────
@@ -326,6 +373,21 @@ func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
 		pdf.SetXY(leftX, newY)
 	}
 
+	// ── Weitere Auflagen ───────────────────────────────────────────
+	if inspektion.WeitereAuflagen != "" {
+		pdf.Ln(5)
+		if pdf.GetY() > 245 {
+			pdf.AddPage()
+		}
+		pdf.SetFont("Arial", "B", 11)
+		pdf.SetTextColor(35, 84, 133)
+		pdf.Cell(pageW, 6, tr("Weitere Auflagen/Hinweise"))
+		pdf.Ln(8)
+		pdf.SetFont("Arial", "", 10)
+		pdf.SetTextColor(35, 35, 35)
+		pdf.MultiCell(pageW, 5.5, tr(inspektion.WeitereAuflagen), "1", "L", false)
+	}
+
 	// ── Auflagen-Status ────────────────────────────────────────────
 	pdf.Ln(5)
 	if pdf.GetY() > 245 {
@@ -369,6 +431,7 @@ func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
 	pdf.SetXY(chkX+8, pdf.GetY())
 	pdf.Cell(pageW-8, 7, tr(" Auflagen nicht erfüllt"))
 	pdf.Ln(8)
+	pdf.MultiCell(pageW, 6, tr(inspektion.ToilettenText()), "", "L", false)
 
 	// ── Unterschriften-Block ───────────────────────────────────────
 	if pdf.GetY() > 240 {
@@ -390,7 +453,7 @@ func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition",
 		fmt.Sprintf("attachment; filename=inspektion_%s_%s.pdf",
-			parzelle.Nummer, inspektion.Datum.Format("2006-01-02")))
+			sanitizeFilePart(parzelle.Nummer), inspektion.Datum.Format("2006-01-02")))
 
 	if err = pdf.Output(w); err != nil {
 		// Bewusst http.Error: die Content-Disposition-/PDF-Header sind zu

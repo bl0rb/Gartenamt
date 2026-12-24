@@ -1,8 +1,11 @@
 package handlers
 
 import (
+	"bytes"
+	"database/sql"
 	"errors"
 	"html/template"
+	"log"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/bl0rb/gartenamt/middleware"
 	"github.com/bl0rb/gartenamt/models"
+	"github.com/bl0rb/gartenamt/services"
 
 	"github.com/gorilla/mux"
 	"github.com/mattn/go-sqlite3"
@@ -20,6 +24,9 @@ import (
 var plzPattern = regexp.MustCompile(`^\d+$`)
 var errInvalidPLZ = errors.New("invalid plz")
 var errInvalidEmail = errors.New("invalid email")
+var errMissingNummer = errors.New("missing nummer")
+var errInvalidGroesse = errors.New("invalid groesse")
+var errInvalidKuendigung = errors.New("invalid kuendigung_datum")
 
 // init registriert RenderErrorPage bei der middleware, damit dortige
 // http.Error-Pfade (403 bei fehlenden Berechtigungen) über dieselbe
@@ -47,13 +54,52 @@ func RenderErrorPage(w http.ResponseWriter, r *http.Request, status int, title, 
 		return
 	}
 
-	w.WriteHeader(status)
-	_ = tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	// Nicht über renderTemplate: das greift im Fehlerfall selbst hierauf zurück.
+	var page bytes.Buffer
+	if err := tmpl.Execute(&page, AddSessionToData(r, map[string]interface{}{
 		"Title":    title,
 		"ErrTitle": title,
 		"Message":  message,
 		"BackURL":  backURL,
-	}))
+	})); err != nil {
+		log.Printf("ERROR: Fehlerseite für %q konnte nicht gerendert werden: %v", r.URL.Path, err)
+		http.Error(w, message, status)
+		return
+	}
+	writePage(w, status, &page)
+}
+
+// lesefehler unterscheidet "nicht vorhanden" (sql.ErrNoRows, kein Fehler) von
+// einem echten Datenbank- oder Datenfehler. Nur Ersteres darf in der
+// Oberfläche als leerer Stand erscheinen.
+func lesefehler(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+// renderLadefehler zeigt die Fehlerseite für einen nicht ladbaren Datensatz:
+// 404 mit der übergebenen Meldung nur, wenn es ihn wirklich nicht gibt, sonst
+// 500 samt Logeintrag.
+func renderLadefehler(w http.ResponseWriter, r *http.Request, err error, nichtGefunden string) {
+	if lesefehler(err) == nil {
+		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", nichtGefunden, parzellenBasePath(r))
+		return
+	}
+	log.Printf("ERROR: %s: %v", r.URL.Path, err)
+	RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Die Daten konnten nicht geladen werden.", parzellenBasePath(r))
+}
+
+// httpLadefehler ist das Gegenstück zu renderLadefehler für Endpunkte, die
+// keine HTML-Seite ausliefern.
+func httpLadefehler(w http.ResponseWriter, r *http.Request, err error, nichtGefunden string) {
+	if lesefehler(err) == nil {
+		http.Error(w, nichtGefunden, http.StatusNotFound)
+		return
+	}
+	log.Printf("ERROR: %s: %v", r.URL.Path, err)
+	http.Error(w, "Die Daten konnten nicht geladen werden", http.StatusInternalServerError)
 }
 
 // isUniqueConstraintViolation erkennt eine SQLite-UNIQUE-Verletzung (z.B.
@@ -84,6 +130,12 @@ func parzelleFormErrorMessage(err error) string {
 		return "Die E-Mail-Adresse ist ungültig."
 	case errors.Is(err, errInvalidPLZ):
 		return "Die PLZ darf nur aus Zahlen bestehen."
+	case errors.Is(err, errMissingNummer):
+		return "Bitte geben Sie eine Parzellennummer an."
+	case errors.Is(err, errInvalidGroesse):
+		return "Die Größe muss eine Zahl größer als 0 sein."
+	case errors.Is(err, errInvalidKuendigung):
+		return "Das Kündigungsdatum ist kein gültiges Datum."
 	default:
 		return "Die Eingaben sind unvollständig oder ungültig."
 	}
@@ -128,18 +180,23 @@ func populateParzelleFromForm(parzelle *models.Parzelle, r *http.Request) error 
 		}
 	}
 
-	if groesse := r.FormValue("groesse"); groesse != "" {
-		if g, err := strconv.ParseFloat(groesse, 64); err == nil {
-			parzelle.Groesse = g
-		}
+	if parzelle.Nummer == "" {
+		return errMissingNummer
 	}
 
+	groesse, err := services.ParseLocalizedFloat(r.FormValue("groesse"))
+	if err != nil || groesse <= 0 {
+		return errInvalidGroesse
+	}
+	parzelle.Groesse = groesse
+
+	parzelle.KuendigungDatum = nil
 	if kuendigung := r.FormValue("kuendigung_datum"); kuendigung != "" {
-		if t, err := time.Parse("2006-01-02", kuendigung); err == nil {
-			parzelle.KuendigungDatum = &t
+		t, err := time.Parse("2006-01-02", kuendigung)
+		if err != nil {
+			return errInvalidKuendigung
 		}
-	} else {
-		parzelle.KuendigungDatum = nil
+		parzelle.KuendigungDatum = &t
 	}
 
 	return nil
@@ -154,13 +211,61 @@ func getConfiguredVerein() (string, error) {
 	return strings.TrimSpace(org.Name), nil
 }
 
+// Antworten auf die Frage, was eine Änderung des Pächternamens bedeutet.
+const (
+	paechterWechsel   = "wechsel"
+	paechterKorrektur = "korrektur"
+)
+
+// paechterdaten ist der Teil der Parzelle, dessen Änderung im Audit-Log steht.
+type paechterdaten struct {
+	Name, Email, Telefon, Strasse, Hausnr, PLZ, Ort, Adresse, PaechterSeit string
+}
+
+func paechterdatenVon(p *models.Parzelle) paechterdaten {
+	d := paechterdaten{Name: p.PaechterName, Email: p.Email, Telefon: p.Telefon, Strasse: p.PaechterStrasse,
+		Hausnr: p.PaechterHausnr, PLZ: p.PaechterPLZ, Ort: p.PaechterOrt, Adresse: p.PaechterAdress}
+	if p.PaechterSeit != nil {
+		d.PaechterSeit = p.PaechterSeit.Format(time.RFC3339)
+	}
+	return d
+}
+
 func renderParzelleForm(w http.ResponseWriter, r *http.Request, title string, parzelle models.Parzelle, isEdit bool, errMsg string) {
-	organizationName, _ := getConfiguredVerein()
+	organizationName, err := getConfiguredVerein()
+	if err != nil {
+		log.Printf("ERROR: Vereinsname konnte nicht geladen werden: %v", err)
+	}
+	// Größe und Kündigungsdatum stehen nach einer Ablehnung so im Formular, wie
+	// sie eingegeben wurden - auch wenn sie sich nicht lesen ließen.
+	groesse, kuendigung := zahlFuerFeld(parzelle.Groesse), ""
+	if parzelle.KuendigungDatum != nil {
+		kuendigung = parzelle.KuendigungDatum.Format("2006-01-02")
+	}
+	if r.Method == http.MethodPost {
+		groesse, kuendigung = r.FormValue("groesse"), r.FormValue("kuendigung_datum")
+	}
+	// Weicht der Name vom gespeicherten ab, fragt das Formular nach dem Grund.
+	bisher, nameGeaendert := "", false
+	if isEdit && r.Method == http.MethodPost {
+		stored, err := models.GetParzelleByID(parzelle.ID)
+		if err != nil {
+			renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
+			return
+		}
+		bisher, nameGeaendert = stored.PaechterName, stored.PaechterName != parzelle.PaechterName
+	}
+
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/parzelle_neu.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             title,
 		"Parzelle":          parzelle,
+		"Groesse":           groesse,
+		"KuendigungDatum":   kuendigung,
 		"IsEdit":            isEdit,
+		"NameGeaendert":     nameGeaendert,
+		"BisherigerName":    bisher,
+		"PaechterAenderung": r.FormValue("paechter_aenderung"),
 		"Error":             errMsg,
 		"OrganizationName":  organizationName,
 		"ParzellenBasePath": parzellenBasePath(r),
@@ -205,7 +310,7 @@ func ParzellenListHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/parzellen.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":                      "Parzellen",
 		"Parzellen":                  parzellen,
 		"ParzellenBasePath":          parzellenBasePath(r),
@@ -263,14 +368,31 @@ func ParzelleEditHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(id)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 
 	if r.Method == "POST" {
+		vorher := *parzelle
 		if err := populateParzelleFromForm(parzelle, r); err != nil {
 			renderParzelleForm(w, r, "Parzelle bearbeiten", *parzelle, true, parzelleFormErrorMessage(err))
 			return
+		}
+
+		// Ein neuer Name kann ein neuer Pächter sein oder ein Tippfehler. Das
+		// entscheidet, welche Vorgänge zum laufenden Pachtverhältnis zählen.
+		aktion := "PAECHTERDATEN_GEAENDERT"
+		if parzelle.PaechterName != vorher.PaechterName {
+			switch r.FormValue("paechter_aenderung") {
+			case paechterWechsel:
+				jetzt := time.Now()
+				parzelle.PaechterSeit = &jetzt
+				aktion = "PAECHTERWECHSEL"
+			case paechterKorrektur:
+			default:
+				renderParzelleForm(w, r, "Parzelle bearbeiten", *parzelle, true, "Der Pächtername ist geändert. Bitte geben Sie an, ob ein Pächterwechsel oder eine Korrektur der Schreibweise vorliegt.")
+				return
+			}
 		}
 
 		if strings.TrimSpace(parzelle.Verein) == "" {
@@ -286,6 +408,9 @@ func ParzelleEditHandler(w http.ResponseWriter, r *http.Request) {
 			renderParzelleForm(w, r, "Parzelle bearbeiten", *parzelle, true, parzelleSaveErrorMessage(saveErr))
 			return
 		}
+		if alt, neu := paechterdatenVon(&vorher), paechterdatenVon(parzelle); alt != neu {
+			writeAudit(r, aktion, "Pächterdaten der Parzelle "+parzelle.Nummer+" geändert", alt, neu)
+		}
 
 		http.Redirect(w, r, parzellenBasePath(r)+"/"+strconv.Itoa(parzelle.ID), http.StatusSeeOther)
 		return
@@ -300,18 +425,38 @@ func ParzelleDetailHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(id)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 
-	// Aktuelle Inspektion und Wertermittlung laden
-	inspektion, _ := models.GetInspektionByParzelleID(id)
-	wertermittlung, _ := models.GetWertermittlungByParzelleID(id)
+	// Inspektion und Wertermittlung des laufenden Pachtverhältnisses laden
+	inspektion, err := aktuelleInspektion(parzelle)
+	if err != nil {
+		renderLadefehler(w, r, err, "")
+		return
+	}
+	wertermittlung, err := models.GetWertermittlungByParzelleID(id)
+	if lesefehler(err) != nil {
+		renderLadefehler(w, r, err, "")
+		return
+	}
+	if wertermittlung != nil && !parzelle.BetrifftHeutigenPaechter(wertermittlung.Datum) {
+		wertermittlung = nil
+	}
+	// Auch die Protokolle früherer Pächter bleiben in der Akte abrufbar.
+	protokolle, err := models.GetProtokolleByParzelleID(id)
+	if err != nil {
+		renderLadefehler(w, r, err, "")
+		return
+	}
 	// Für die Prozess-Checkliste der Akte: erledigt, sobald mindestens ein
 	// Wasser- oder Stromeintrag existiert (siehe models/parzelle_lifecycle.go).
 	// Ein Fehler hier (z.B. eine leere Historie) darf die Akte nicht
-	// verhindern - dann bleibt der Punkt einfach offen.
-	hatRechnungshistorie, _ := models.HatRechnungshistorie(id)
+	// verhindern - dann bleibt der Punkt einfach offen, der Fehler steht im Log.
+	hatRechnungshistorie, err := models.HatRechnungshistorie(id)
+	if err != nil {
+		log.Printf("ERROR: Rechnungshistorie der Parzelle %d: %v", id, err)
+	}
 
 	// Für die "Zählerstände"-Karte der Akte (Eigentümer-Entscheidung
 	// 26.08.2026, Punkt 5: Kopf -> Pächter -> Zählerstände -> Prozess): nur
@@ -319,8 +464,14 @@ func ParzelleDetailHandler(w http.ResponseWriter, r *http.Request) {
 	// /abrechnung. Ein Fehler (z.B. noch keine Ablesung vorhanden,
 	// sql.ErrNoRows) darf die Akte nicht verhindern - die Karte zeigt dann
 	// "keine Ablesung erfasst".
-	letzteWasser, _ := models.GetLetzteWasserablesung(id)
-	letzterStrom, _ := models.GetLetzteStromablesung(id)
+	letzteWasser, err := models.GetLetzteWasserablesung(id)
+	if lesefehler(err) != nil {
+		log.Printf("ERROR: Letzte Wasserablesung der Parzelle %d: %v", id, err)
+	}
+	letzterStrom, err := models.GetLetzteStromablesung(id)
+	if lesefehler(err) != nil {
+		log.Printf("ERROR: Letzte Stromablesung der Parzelle %d: %v", id, err)
+	}
 
 	// Template-Funktionen definieren (für parzelle_detail.html)
 	funcMap := template.FuncMap{
@@ -333,19 +484,15 @@ func ParzelleDetailHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplateWithFuncs(funcMap, "templates/layout.html", "templates/parzelle_detail.html"))
-	err = tmpl.ExecuteTemplate(w, "layout.html", AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":                "Parzelle " + parzelle.Nummer,
 		"Parzelle":             parzelle,
 		"Inspektion":           inspektion,
 		"Wertermittlung":       wertermittlung,
+		"Protokolle":           protokolle,
 		"HatRechnungshistorie": hatRechnungshistorie,
 		"LetzteWasser":         letzteWasser,
 		"LetzterStrom":         letzterStrom,
 		"ParzellenBasePath":    parzellenBasePath(r),
 	}))
-
-	if err != nil {
-		RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Die Seite konnte nicht dargestellt werden.", parzellenBasePath(r))
-		return
-	}
 }

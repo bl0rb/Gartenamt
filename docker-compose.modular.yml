@@ -14,8 +14,17 @@ services:
       - "8080:8080"
     environment:
       - DB_PATH=/data/kleingarten.db
+      # Aus der .env-Datei neben dieser Compose-Datei (siehe .env.example).
+      # Ohne Wert, damit nicht gesetzte Variablen auch im Container fehlen.
+      - APP_SECRET_KEY
+      - APP_SECRET_KEY_FILE
+      - TLS_EXTRA_HOSTS
+      - TRUSTED_PROXY_IPS
     volumes:
       - gartenamt-data:/data
+      # TLS-Zertifikat persistieren (sonst bei jedem Neuerstellen des
+      # Containers eine neue Browser-Warnung)
+      - gartenamt-certs:/home/gartenamt/.gartenamt
     networks:
       - internal
     restart: unless-stopped
@@ -29,9 +38,23 @@ services:
     container_name: kleingarten-public-web
     security_opt:
       - no-new-privileges:true
+    # Nur was der nginx-Hauptprozess braucht: Ports unter 1024, Wechsel auf den
+    # Benutzer nginx und Lesen eines privaten Schlüssels, der nicht root gehört.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - NET_BIND_SERVICE
+      - SETGID
+      - SETUID
     ports:
       - "8081:80"
       - "8443:443"
+    environment:
+      # HTTPS-Port, unter dem Besucher die Seite erreichen - Ziel der
+      # Weiterleitung von HTTP. Bildet ein Router 443 auf 8443 ab: 443.
+      PUBLIC_HTTPS_PORT: ${PUBLIC_HTTPS_PORT:-8443}
     volumes:
       - ./modules/public-web/certs:/etc/nginx/certs:ro
     networks:
@@ -40,6 +63,7 @@ services:
 
 volumes:
   gartenamt-data:
+  gartenamt-certs:
 
 networks:
   internal:
