@@ -90,6 +90,8 @@ func GetLetzteAktivitaeten(limit int) ([]DashboardAktivitaet, error) {
 //   - gekündigte Parzellen ohne jede Inspektion
 //   - abgeschlossene Inspektionen (auflagen_erfuellt = 1), deren Parzelle noch
 //     keine Wertermittlung hat
+//
+// Vorgänge aus der Zeit vor dem letzten Pächterwechsel zählen nicht mit.
 type DashboardHandlungsbedarf struct {
 	FristenUeberschritten          int
 	GekuendigtOhneInspektion       int
@@ -103,8 +105,8 @@ func GetDashboardHandlungsbedarf() (DashboardHandlungsbedarf, error) {
 	var h DashboardHandlungsbedarf
 
 	if err := DB.QueryRow(`
-		SELECT COUNT(*) FROM inspektionen i
-		WHERE i.frist IS NOT NULL AND i.frist < date('now') AND i.auflagen_erfuellt = 0
+		SELECT COUNT(*) FROM inspektionen i JOIN parzellen p ON p.id = i.parzelle_id
+		WHERE i.frist IS NOT NULL AND i.frist < date('now') AND i.auflagen_erfuellt = 0 AND ` + abPaechterwechsel("i.datum") + `
 		AND NOT EXISTS (SELECT 1 FROM inspektionen j WHERE j.parzelle_id = i.parzelle_id
 			AND (j.datum > i.datum OR (j.datum = i.datum AND j.id > i.id)))
 	`).Scan(&h.FristenUeberschritten); err != nil {
@@ -114,15 +116,15 @@ func GetDashboardHandlungsbedarf() (DashboardHandlungsbedarf, error) {
 	if err := DB.QueryRow(`
 		SELECT COUNT(*) FROM parzellen p
 		WHERE p.kuendigung_datum IS NOT NULL
-		AND NOT EXISTS (SELECT 1 FROM inspektionen i WHERE i.parzelle_id = p.id)
+		AND NOT EXISTS (SELECT 1 FROM inspektionen i WHERE i.parzelle_id = p.id AND ` + abPaechterwechsel("i.datum") + `)
 	`).Scan(&h.GekuendigtOhneInspektion); err != nil {
 		return DashboardHandlungsbedarf{}, err
 	}
 
 	if err := DB.QueryRow(`
-		SELECT COUNT(*) FROM inspektionen i
-		WHERE i.auflagen_erfuellt = 1
-		AND NOT EXISTS (SELECT 1 FROM wertermittlungen w WHERE w.parzelle_id = i.parzelle_id)
+		SELECT COUNT(*) FROM inspektionen i JOIN parzellen p ON p.id = i.parzelle_id
+		WHERE i.auflagen_erfuellt = 1 AND ` + abPaechterwechsel("i.datum") + `
+		AND NOT EXISTS (SELECT 1 FROM wertermittlungen w WHERE w.parzelle_id = p.id AND ` + abPaechterwechsel("w.datum") + `)
 	`).Scan(&h.InspektionenOhneWertermittlung); err != nil {
 		return DashboardHandlungsbedarf{}, err
 	}
@@ -147,6 +149,7 @@ type DashboardStats struct {
 // gibt in den Daten keinen eigenständigen "Rechnung erstellt/bezahlt"-Status,
 // darum ist das Fehlen jeder Verbrauchserfassung im laufenden Jahr die
 // ehrlichste verfügbare Näherung für "hier steht noch eine Abrechnung aus".
+// Ablesungen des vorigen Pächters zählen dabei nicht.
 func GetDashboardStats() (DashboardStats, error) {
 	var s DashboardStats
 
@@ -172,8 +175,8 @@ func GetDashboardStats() (DashboardStats, error) {
 		SELECT COUNT(*) FROM parzellen p
 		WHERE p.kuendigung_datum IS NULL
 		AND p.paechter_name IS NOT NULL AND p.paechter_name != ''
-		AND NOT EXISTS (SELECT 1 FROM wasser w WHERE w.parzelle_id = p.id AND w.jahr = ?)
-		AND NOT EXISTS (SELECT 1 FROM strom st WHERE st.parzelle_id = p.id AND st.jahr = ?)
+		AND NOT EXISTS (SELECT 1 FROM wasser w WHERE w.parzelle_id = p.id AND w.jahr = ? AND `+abPaechterwechsel("w.erstellt_am")+`)
+		AND NOT EXISTS (SELECT 1 FROM strom st WHERE st.parzelle_id = p.id AND st.jahr = ? AND `+abPaechterwechsel("st.erstellt_am")+`)
 	`, jahr, jahr).Scan(&s.OffeneRechnungen); err != nil {
 		return DashboardStats{}, err
 	}

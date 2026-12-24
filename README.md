@@ -86,6 +86,16 @@ Wertermittlung und Inspektion folgen im Standard den Hamburger Richtlinien: der 
 
 Preise und Bauindex kommen ausschließlich aus den Stammdaten. Fehlt der Preis einer verwendeten Zierkategorie oder, bei vorhandener Laube, der Bauindex, wird nicht gespeichert, sondern der fehlende Wert gemeldet. Je Zierkategorie (F1–F8) kann nur ein Eintrag aktiv sein. Die Obergrenzen der Richtlinie (Laube 24 m² und 15 % manueller Restwert, Wege 40 m², Zierflächen 1/3 der Parzelle und höchstens 200 m², Teich 15 m²) sowie die Höchstmengen der Obstarten sind Richtwerte: Eine Überschreitung wird bei der Eingabe angezeigt und in Akte, PDF und Audit-Log festgehalten.
 
+Jede gespeicherte Wertermittlung ist ein eigenes Protokoll; die Akte listet alle mit Datum und Pächter. Überschrieben wird nur, wenn dort ausdrücklich *Korrigieren* gewählt wird, mit altem und neuem Stand im Audit-Log. Fehlen Kündigung, Inspektion oder Mängelbeseitigung, wird das beim Speichern angezeigt und im Protokoll vermerkt, nicht gesperrt.
+
+## Pächterwechsel und Historie
+
+Ablesungen, Inspektionen und Wertermittlungen halten beim Anlegen Name, Anschrift und E-Mail des eingetragenen Pächters fest. Rechnungen, Protokolle, Sammelexport und Mailversand richten sich danach, auch nach einem Pächterwechsel. Gehören die Unterlagen nicht dem heutigen Pächter, fragt die Oberfläche vor dem Versand nach; Unterlagen verschiedener Pächter gehen nicht in eine Mail.
+
+- **Name ändern:** Beim Bearbeiten einer Parzelle ist anzugeben, ob ein *Pächterwechsel* oder eine *Korrektur der Schreibweise* vorliegt. Nach einem Wechsel zählen nächste Aktion, Prozess-Checkliste und Dashboard nur noch neue Vorgänge. Ausstehende Ablesungen des bisherigen Pächters deshalb **vor** dem Wechsel erfassen.
+- **Bestand aus früheren Versionen:** Ältere Vorgänge kennen ihren Pächter nicht und erscheinen als „Pächter nicht erfasst". Sie lassen sich beim Versand oder unter *Abrechnung → Alte Rechnungen* ausdrücklich dem heutigen Pächter zuordnen.
+- **CSV-Import:** Ein geänderter Pächtername wird ohne Rückfrage übernommen und gilt nicht als Pächterwechsel.
+
 ## Repository-Struktur
 
 - `main.go`, `handlers/`, `models/`, `services/`, `middleware/` — die Verwaltungs-App

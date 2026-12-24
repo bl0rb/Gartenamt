@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"html/template"
@@ -45,17 +47,32 @@ func WertermittlungHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Ohne diese Angabe legt das Speichern immer eine neue Wertermittlung an.
+	var korrektur *models.Wertermittlung
+	if eingabe := r.FormValue("korrektur_id"); eingabe != "" {
+		id, _ := strconv.Atoi(eingabe)
+		korrektur, err = models.GetWertermittlungByID(id)
+		if err != nil {
+			renderLadefehler(w, r, err, "Diese Wertermittlung wurde nicht gefunden.")
+			return
+		}
+		if korrektur.ParzelleID != parzelle.ID {
+			RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Wertermittlung gehört nicht zu Parzelle "+parzelle.Nummer+".", parzellenBasePath(r))
+			return
+		}
+	}
+
 	if r.Method == "POST" {
-		if err := handleWertermittlungPostMitService(r, parzelle); err != nil {
+		if err := handleWertermittlungPostMitService(r, parzelle, korrektur); err != nil {
 			log.Printf("Fehler bei Wertermittlung POST: %v", err)
-			renderWertermittlungForm(w, r, parzelle, nil, "Die Wertermittlung konnte nicht gespeichert werden: "+err.Error())
+			renderWertermittlungForm(w, r, parzelle, nil, korrektur, "Die Wertermittlung konnte nicht gespeichert werden: "+err.Error())
 			return
 		}
 		http.Redirect(w, r, parzellenBasePath(r)+"/"+strconv.Itoa(parzelleID), http.StatusSeeOther)
 		return
 	}
 
-	handleWertermittlungGet(w, r, parzelle)
+	handleWertermittlungGet(w, r, parzelle, korrektur)
 }
 
 // formularEingaben liest die Zahlen eines Formulars und sammelt Verstöße mit
@@ -199,7 +216,44 @@ func obstEingaben(form url.Values) []obstEingabe {
 	return zeilen
 }
 
-func handleWertermittlungPostMitService(r *http.Request, parzelle *models.Parzelle) error {
+// fehlendeVoraussetzungen nennt, was die Richtlinie vor einer Wertermittlung
+// verlangt und hier noch fehlt. Das sperrt nicht, sondern wird angezeigt und im
+// Protokoll festgehalten (Eigentümer-Entscheidung).
+func fehlendeVoraussetzungen(parzelle *models.Parzelle, inspektion *models.Inspektion) []string {
+	var fehlt []string
+	if parzelle.KuendigungDatum == nil {
+		fehlt = append(fehlt, "Für die Parzelle ist keine Kündigung eingetragen.")
+	}
+	if inspektion == nil {
+		return append(fehlt, "Für den eingetragenen Pächter liegt keine Inspektion vor.")
+	}
+	if !inspektion.AuflagenErfuellt {
+		offen := 0
+		for _, m := range inspektion.Maengel {
+			if !m.Erfuellt {
+				offen++
+			}
+		}
+		umfang := fmt.Sprintf("offene Mängel: %d", offen)
+		if inspektion.WeitereAuflagen != "" {
+			umfang += ", dazu weitere Auflagen"
+		}
+		fehlt = append(fehlt, fmt.Sprintf("Die Mängelbeseitigung nach der Inspektion vom %s ist nicht erfasst (%s).", inspektion.Datum.Format("02.01.2006"), umfang))
+	}
+	return fehlt
+}
+
+// vorgangsKennung bildet aus dem abgeschickten Formular die Kennung, mit der ein
+// doppelter Klick auf Speichern erkannt wird. formular_id ist je geöffnetem
+// Formular zufällig, geänderte Eingaben ergeben eine andere Kennung.
+func vorgangsKennung(form url.Values) string {
+	if form.Get("formular_id") == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(form.Encode())))
+}
+
+func handleWertermittlungPostMitService(r *http.Request, parzelle *models.Parzelle, korrektur *models.Wertermittlung) error {
 	if err := r.ParseForm(); err != nil {
 		return fmt.Errorf("das Formular ist nicht lesbar: %w", err)
 	}
@@ -211,14 +265,31 @@ func handleWertermittlungPostMitService(r *http.Request, parzelle *models.Parzel
 		ParzelleID: parzelle.ID,
 		Datum:      time.Now(),
 	}
-	existing, err := models.GetWertermittlungByParzelleID(parzelle.ID)
-	if lesefehler(err) != nil {
-		// Ohne die vorhandene ID entstünde sonst ein zweiter Datensatz.
-		return fmt.Errorf("die vorhandene Wertermittlung ist nicht lesbar: %w", err)
+	if korrektur != nil {
+		// Eine Korrektur ändert die Angaben, nicht Anlass, Zeitpunkt und Pächter.
+		wertermittlung.ID = korrektur.ID
+		wertermittlung.Datum = korrektur.Datum
+		wertermittlung.ErstelltAm = korrektur.ErstelltAm
+		wertermittlung.InspektionID = korrektur.InspektionID
+		wertermittlung.Paechter = korrektur.Paechter
+		wertermittlung.Details.Voraussetzungen = korrektur.Details.Voraussetzungen
+		wertermittlung.Version, _ = strconv.Atoi(r.FormValue("korrektur_version"))
+	} else {
+		if _, err := models.GetWertermittlungByParzelleID(parzelle.ID); lesefehler(err) != nil {
+			return fmt.Errorf("die vorhandene Wertermittlung ist nicht lesbar: %w", err)
+		}
+		inspektion, err := aktuelleInspektion(parzelle)
+		if err != nil {
+			return fmt.Errorf("die Inspektion ist nicht lesbar: %w", err)
+		}
+		if inspektion != nil {
+			wertermittlung.InspektionID = &inspektion.ID
+		}
+		wertermittlung.Details.Voraussetzungen = fehlendeVoraussetzungen(parzelle, inspektion)
 	}
-	if existing != nil {
-		wertermittlung.ID = existing.ID
-	}
+	wertermittlung.Vorgang = vorgangsKennung(r.PostForm)
+	bewertungsjahr := wertermittlung.Bewertungsjahr()
+	var err error
 
 	eingaben := &formularEingaben{form: r.Form}
 	var laubeWert float64 = 0
@@ -266,9 +337,11 @@ func handleWertermittlungPostMitService(r *http.Request, parzelle *models.Parzel
 		}
 
 		// DATENBANKBASIERTER Bauindex
-		laubeDetails.Bauindex, err = berechnungsService.GetAktuellerBauindex()
-		if err != nil {
-			return err
+		if laubeDetails.Bauindex = korrekturBauindex(korrektur); laubeDetails.Bauindex == 0 {
+			laubeDetails.Bauindex, err = berechnungsService.GetAktuellerBauindex()
+			if err != nil {
+				return err
+			}
 		}
 
 		// Laube-Wert berechnen (automatisch oder manuell)
@@ -313,18 +386,18 @@ func handleWertermittlungPostMitService(r *http.Request, parzelle *models.Parzel
 			stromBeleg = eingaben.zahl("strom_rechnung_betrag", "Elektroanschluss: Rechnungsbetrag")
 			stromBaujahr = eingaben.jahr("strom_rechnung_jahr", "Elektroanschluss: Rechnungsjahr")
 			if stromBaujahr == 0 {
-				stromBaujahr = time.Now().Year()
+				stromBaujahr = bewertungsjahr
 			}
 			stromHerstellungswert = min(stromBeleg, stromMaxBetrag)
 			stromAbschreibungProzent = 3.0
 			stromBelegVorhanden = true
-			stromWert = berechneStromRestwert(stromHerstellungswert, stromBaujahr, 3.0, 10.0)
+			stromWert = berechneStromRestwert(stromHerstellungswert, stromBaujahr, bewertungsjahr, 3.0, 10.0)
 			stromBewertungsgrund = "belegbasiert"
 		default: // ohne_beleg
 			stromHerstellungswert = stromMaxBetrag / 2 // 950.0
 			laubeJahr := wertermittlung.Details.Laube.Erstellungsjahr
 			if laubeJahr == 0 {
-				laubeJahr = time.Now().Year()
+				laubeJahr = bewertungsjahr
 			}
 			stromBaujahr = laubeJahr
 			laubeAbschreibung := wertermittlung.Details.Laube.AbschreibungProzent
@@ -332,7 +405,7 @@ func handleWertermittlungPostMitService(r *http.Request, parzelle *models.Parzel
 				laubeAbschreibung = 3.0
 			}
 			stromAbschreibungProzent = laubeAbschreibung
-			stromWert = berechneStromRestwert(stromHerstellungswert, stromBaujahr, laubeAbschreibung, 10.0)
+			stromWert = berechneStromRestwert(stromHerstellungswert, stromBaujahr, bewertungsjahr, laubeAbschreibung, 10.0)
 			stromBewertungsgrund = "ohne_beleg"
 		}
 	}
@@ -425,7 +498,15 @@ func handleWertermittlungPostMitService(r *http.Request, parzelle *models.Parzel
 
 	// Speichern
 	if err := wertermittlung.Save(); err != nil {
+		// Doppelter Klick: Derselbe Vorgang ist bereits gespeichert.
+		if gespeichert, pruefErr := models.WertermittlungGespeichert(wertermittlung.Vorgang); pruefErr == nil && gespeichert {
+			return nil
+		}
 		return err
+	}
+	if korrektur != nil {
+		writeAudit(r, "WERTERMITTLUNG_KORRIGIERT",
+			fmt.Sprintf("Wertermittlung %d vom %s, Parzelle %s", korrektur.ID, korrektur.Datum.Format("02.01.2006"), parzelle.Nummer), korrektur, wertermittlung)
 	}
 	if hinweise := wertermittlung.Details.Hinweise; len(hinweise) > 0 {
 		writeAudit(r, "WERTERMITTLUNG_RICHTWERT_UEBERSCHRITTEN",
@@ -496,20 +577,34 @@ func zahlFuerFeld(wert float64) string {
 	return strconv.FormatFloat(wert, 'f', -1, 64)
 }
 
-func handleWertermittlungGet(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle) {
+// korrekturBauindex liefert den Bauindex, mit dem eine zu korrigierende
+// Wertermittlung gerechnet wurde, 0 wenn es keinen gibt.
+func korrekturBauindex(korrektur *models.Wertermittlung) float64 {
+	if korrektur == nil {
+		return 0
+	}
+	return korrektur.Details.Laube.Bauindex
+}
+
+func handleWertermittlungGet(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle, korrektur *models.Wertermittlung) {
+	if korrektur != nil {
+		renderWertermittlungForm(w, r, parzelle, korrektur, korrektur, "")
+		return
+	}
 	// Bestehende Wertermittlung laden falls vorhanden
 	wertermittlung, err := models.GetWertermittlungByParzelleID(parzelle.ID)
 	if lesefehler(err) != nil {
 		renderLadefehler(w, r, err, "")
 		return
 	}
-	renderWertermittlungForm(w, r, parzelle, wertermittlung, "")
+	renderWertermittlungForm(w, r, parzelle, wertermittlung, nil, "")
 }
 
 // renderWertermittlungForm zeigt das Formular mit der gespeicherten
 // Wertermittlung (nil, wenn es noch keine gibt) oder, mit errMsg, nach einem
-// gescheiterten Speicherversuch mit genau den abgeschickten Eingaben.
-func renderWertermittlungForm(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle, wertermittlung *models.Wertermittlung, errMsg string) {
+// gescheiterten Speicherversuch mit genau den abgeschickten Eingaben. korrektur
+// ist die ausdrücklich zur Korrektur gewählte Wertermittlung, sonst nil.
+func renderWertermittlungForm(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle, wertermittlung, korrektur *models.Wertermittlung, errMsg string) {
 	var form url.Values
 	if errMsg != "" {
 		form = r.Form
@@ -530,6 +625,25 @@ func renderWertermittlungForm(w http.ResponseWriter, r *http.Request, parzelle *
 		obst[i].Gesamt = fmt.Sprintf("%.2f", anzahl*preis)
 	}
 
+	// Kennung und Version stammen nach einem Fehler aus dem Formular: Eine
+	// veraltete Korrektur bleibt veraltet, bis sie neu geöffnet wird.
+	formularID, version, bewertungsjahr := rand.Text(), "", time.Now().Year()
+	var voraussetzungen []string
+	if korrektur != nil {
+		version, bewertungsjahr = strconv.Itoa(korrektur.Version), korrektur.Bewertungsjahr()
+		voraussetzungen = korrektur.Details.Voraussetzungen
+	} else {
+		inspektion, err := aktuelleInspektion(parzelle)
+		if err != nil {
+			renderLadefehler(w, r, err, "")
+			return
+		}
+		voraussetzungen = fehlendeVoraussetzungen(parzelle, inspektion)
+	}
+	if form != nil {
+		formularID, version = form.Get("formular_id"), form.Get("korrektur_version")
+	}
+
 	// Template laden und ausführen
 	tmpl, err := LoadTemplateWithFuncs(wertermittlungFuncMap(form), "templates/layout.html", "templates/wertermittlung.html")
 	if err != nil {
@@ -544,6 +658,12 @@ func renderWertermittlungForm(w http.ResponseWriter, r *http.Request, parzelle *
 		"Wertermittlung":    wertermittlung,
 		"Eingabe":           eingabe,
 		"ObstEingaben":      obst,
+		"Korrektur":         korrektur,
+		"KorrekturVersion":  version,
+		"FormularID":        formularID,
+		"Voraussetzungen":   voraussetzungen,
+		"Bewertungsjahr":    bewertungsjahr,
+		"KorrekturBauindex": korrekturBauindex(korrektur),
 		"Richtwerte":        services.HamburgerRichtwerte,
 		"FruehestesJahr":    fruehestesJahr,
 		"ParzellenBasePath": parzellenBasePath(r),
@@ -551,14 +671,14 @@ func renderWertermittlungForm(w http.ResponseWriter, r *http.Request, parzelle *
 	}))
 }
 
-func berechneStromRestwert(herstellungswert float64, baujahr int, abschreibungProzent float64, minRestwertProzent float64) float64 {
+func berechneStromRestwert(herstellungswert float64, baujahr, bewertungsjahr int, abschreibungProzent float64, minRestwertProzent float64) float64 {
 	if herstellungswert <= 0 {
 		return 0
 	}
 	if baujahr <= 0 {
 		return herstellungswert * 0.5
 	}
-	alter := time.Now().Year() - baujahr
+	alter := bewertungsjahr - baujahr
 	abschreibung := float64(alter) * abschreibungProzent / 100
 	if abschreibung > 1.0 {
 		abschreibung = 1.0
@@ -608,7 +728,7 @@ func generateWertermittlungPDF(w http.ResponseWriter, r *http.Request, id int) {
 	}
 
 	pdf := gofpdf.New("P", "mm", "A4", "")
-	tr := pdf.UnicodeTranslatorFromDescriptor("")
+	tr := services.PDFTranslator(pdf)
 
 	// Footer-Funktion registrieren
 	pdf.SetFooterFunc(func() {
@@ -657,9 +777,7 @@ func generateWertermittlungPDF(w http.ResponseWriter, r *http.Request, id int) {
 
 	pdf.SetFont("Arial", "B", 9)
 	pdf.SetXY(leftX+3, 41)
-	pdf.Cell(22, 5, tr("Pächter:"))
-	pdf.SetFont("Arial", "", 9)
-	pdf.Cell(65, 5, tr(parzelle.PaechterName))
+	pdfPaechter(pdf, tr, wertermittlung.Paechter)
 
 	// Rechte Spalte
 	pdf.SetFont("Arial", "B", 9)
@@ -1028,20 +1146,29 @@ func generateWertermittlungPDF(w http.ResponseWriter, r *http.Request, id int) {
 		}
 	}
 
-	// ── Überschrittene Richtwerte ──────────────────────────────────
-	if len(wertermittlung.Details.Hinweise) > 0 {
+	// ── Fehlende Voraussetzungen und überschrittene Richtwerte ─────
+	for _, block := range []struct {
+		titel     string
+		eintraege []string
+	}{
+		{"Fehlende Voraussetzungen bei der Wertermittlung", wertermittlung.Details.Voraussetzungen},
+		{"Abweichungen von den Richtwerten", wertermittlung.Details.Hinweise},
+	} {
+		if len(block.eintraege) == 0 {
+			continue
+		}
 		pdf.Ln(5)
 		if pdf.GetY()+25 > pageBreakY {
 			pdf.AddPage()
 		}
 		pdf.SetFont("Arial", "B", 11)
 		pdf.SetTextColor(35, 84, 133)
-		pdf.Cell(pageW, 6, tr("Abweichungen von den Richtwerten"))
+		pdf.Cell(pageW, 6, tr(block.titel))
 		pdf.Ln(7)
 		pdf.SetFont("Arial", "", 10)
 		pdf.SetTextColor(35, 35, 35)
 		pdf.SetFillColor(255, 243, 205)
-		pdf.MultiCell(pageW, 6, tr("- "+strings.Join(wertermittlung.Details.Hinweise, "\n- ")), "1", "L", true)
+		pdf.MultiCell(pageW, 6, tr("- "+strings.Join(block.eintraege, "\n- ")), "1", "L", true)
 	}
 
 	// ── Unterschriften-Block ───────────────────────────────────────

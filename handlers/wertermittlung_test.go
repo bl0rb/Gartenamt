@@ -22,9 +22,10 @@ import (
 	"github.com/bl0rb/gartenamt/services"
 )
 
-// gespeichert sind die Beträge und Einzelangaben einer Wertermittlung, wie sie
-// in der Datenbank stehen.
+// gespeichert sind die Beträge und Einzelangaben der jüngsten Wertermittlung
+// einer Parzelle, wie sie in der Datenbank stehen.
 type gespeichert struct {
+	id                                                int
 	laube, baulichkeiten, obst, gemuese, zier, gesamt float64
 	details                                           string
 }
@@ -32,9 +33,9 @@ type gespeichert struct {
 func ladeGespeichert(t *testing.T, parzelleID int) gespeichert {
 	t.Helper()
 	var g gespeichert
-	if err := models.DB.QueryRow(`SELECT laube_wert, baulichkeiten_wert, obst_wert, gemuese_wert, zier_wert, gesamt_wert, details
-		FROM wertermittlungen WHERE parzelle_id = ?`, parzelleID).
-		Scan(&g.laube, &g.baulichkeiten, &g.obst, &g.gemuese, &g.zier, &g.gesamt, &g.details); err != nil {
+	if err := models.DB.QueryRow(`SELECT id, laube_wert, baulichkeiten_wert, obst_wert, gemuese_wert, zier_wert, gesamt_wert, details
+		FROM wertermittlungen WHERE parzelle_id = ? ORDER BY id DESC LIMIT 1`, parzelleID).
+		Scan(&g.id, &g.laube, &g.baulichkeiten, &g.obst, &g.gemuese, &g.zier, &g.gesamt, &g.details); err != nil {
 		t.Fatalf("gespeicherte Wertermittlung: %v", err)
 	}
 	return g
@@ -417,8 +418,8 @@ func TestRichtwertUeberschreitungWirdFestgehalten(t *testing.T) {
 	}
 	// 15 % von 18 x 30 x 44,3 sind 3588,30 €.
 	wanted := []string{"30 m²", "24 m²", "15000,00 €", "3588,30 €", "ohne Bestätigung", "60 m²", "40 m²"}
-	pdfs := protokollPDF(t, "wertermittlung", 1).Body.Bytes()
-	mailPDF, err := services.GenerateWertermittlungPDFBytes(1)
+	pdfs := protokollPDF(t, "wertermittlung", g.id).Body.Bytes()
+	mailPDF, err := services.GenerateWertermittlungPDFBytes(g.id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +461,7 @@ func TestLaubeVorhandenBleibtErhalten(t *testing.T) {
 	seedAll(t, e)
 	haken := func(body string) bool { return strings.Contains(eingabefeld(t, body, "laube_vorhanden"), "checked") }
 
-	mustExec(t, `CREATE TRIGGER sperre BEFORE UPDATE ON wertermittlungen BEGIN SELECT RAISE(ABORT, 'database is locked'); END`)
+	mustExec(t, `CREATE TRIGGER sperre BEFORE INSERT ON wertermittlungen BEGIN SELECT RAISE(ABORT, 'database is locked'); END`)
 	if !haken(e.request(t, "/wertermittlung/1", wertermittlungForm(), e.session).Body.String()) {
 		t.Error("Haken fehlt nach einem Speicherfehler")
 	}
@@ -493,7 +494,7 @@ func TestLaubeVorhandenBleibtErhalten(t *testing.T) {
 		"ohne Laube":        {0, `{"laube":{"bauklasse":"","erstellungsjahr":0}}`, false},
 		"ohne Einzelangabe": {4200, ``, true},
 	} {
-		mustExec(t, `UPDATE wertermittlungen SET laube_wert = ?, details = ? WHERE id = 1`, c.wert, c.details)
+		mustExec(t, `UPDATE wertermittlungen SET laube_wert = ?, details = ? WHERE parzelle_id = 1`, c.wert, c.details)
 		body := e.request(t, "/wertermittlung/1", nil, e.session).Body.String()
 		if haken(body) != c.want {
 			t.Errorf("Altbestand %s: Haken = %v", name, !c.want)
@@ -678,7 +679,7 @@ func TestBerechneStromRestwert(t *testing.T) {
 		{950, jahr, 3, 950}, {950, jahr - 10, 3, 665}, {950, jahr - 10, 2, 760},
 		{950, jahr - 60, 3, 95}, {0, jahr, 3, 0},
 	} {
-		if got := berechneStromRestwert(c.wert, c.baujahr, c.prozent, 10); !fast(got, c.want) {
+		if got := berechneStromRestwert(c.wert, c.baujahr, jahr, c.prozent, 10); !fast(got, c.want) {
 			t.Errorf("%+v: %.2f", c, got)
 		}
 	}

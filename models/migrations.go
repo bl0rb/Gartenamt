@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"strings"
 )
 
 // Versioniertes Migrationssystem:
@@ -35,6 +36,7 @@ var migrations = []migration{
 	{Version: 4, Name: "audit_log_description", Apply: migrateAuditLogDescription},
 	{Version: 5, Name: "null_text_columns", Apply: migrateNullTextColumns},
 	{Version: 6, Name: "email_logs_zeitraum", Apply: migrateEmailLogsZeitraum},
+	{Version: 7, Name: "paechterbezug", Apply: migratePaechterbezug},
 }
 
 // applyPendingMigrations führt alle noch nicht angewendeten Migrationen aus.
@@ -459,6 +461,38 @@ func migrateEmailLogsZeitraum(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// migratePaechterbezug ergänzt den Pächter je Vorgang, den Zeitpunkt des
+// letzten Pächterwechsels und den Schutz der Wertermittlungen vor doppeltem und
+// veraltetem Speichern. Vorhandene Vorgänge bleiben ohne Pächter (NULL): Wem sie
+// gehören, ist nicht überliefert und wird nicht aus dem heutigen Pächter geraten.
+func migratePaechterbezug(tx *sql.Tx) error {
+	columns := [][2]string{
+		{"parzellen", "paechter_seit DATETIME"},
+		{"wertermittlungen", "version INTEGER NOT NULL DEFAULT 1"},
+		{"wertermittlungen", "vorgang TEXT"},
+	}
+	for _, table := range []string{"wasser", "strom", "inspektionen", "wertermittlungen"} {
+		for _, column := range []string{"paechter_name TEXT", "paechter_adresse TEXT", "paechter_email TEXT"} {
+			columns = append(columns, [2]string{table, column})
+		}
+	}
+	for _, c := range columns {
+		name, _, _ := strings.Cut(c[1], " ")
+		exists, err := columnExists(tx, c[0], name)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		if _, err := tx.Exec("ALTER TABLE " + c[0] + " ADD COLUMN " + c[1]); err != nil {
+			return fmt.Errorf("spalte %s.%s konnte nicht ergänzt werden: %w", c[0], name, err)
+		}
+	}
+	_, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_wertermittlungen_vorgang ON wertermittlungen(vorgang)`)
+	return err
 }
 
 func columnExists(tx *sql.Tx, table, column string) (bool, error) {

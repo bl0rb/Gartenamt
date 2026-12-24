@@ -24,6 +24,9 @@ type Wertermittlung struct {
 	GesamtWert        float64               `json:"gesamt_wert"`
 	Details           WertermittlungDetails `json:"details"`
 	ErstelltAm        time.Time             `json:"erstellt_am"`
+	Paechter          *PaechterStand        `json:"paechter"` // Pächter bei der Erfassung, nil = nicht erfasst
+	Version           int                   `json:"version"`  // zählt Korrekturen, siehe Save
+	Vorgang           string                `json:"-"`        // Kennung des Speichervorgangs, siehe Save
 }
 
 type WertermittlungDetails struct {
@@ -35,6 +38,9 @@ type WertermittlungDetails struct {
 	// Überschreitungen der Richtwerte. Sie werden nicht abgelehnt, sondern
 	// gehören zum Protokoll (Eigentümer-Entscheidung).
 	Hinweise []string `json:"hinweise,omitempty"`
+	// Was beim Anlegen an Kündigung, Inspektion oder Mängelbeseitigung fehlte.
+	// Auch das sperrt nicht, sondern steht im Protokoll (Eigentümer-Entscheidung).
+	Voraussetzungen []string `json:"voraussetzungen,omitempty"`
 }
 
 // ERWEITERTE LaubeDetails mit manueller Eingabe
@@ -355,7 +361,7 @@ func (w *Wertermittlung) BerechneLaubeWert(laube LaubeDetails, aktuellerBauindex
 	// AUTOMATISCHE Berechnung (bestehende Logik, korrigiert)
 	grundwert := laube.HerstellungswertProQM * laube.Grundflaeche * aktuellerBauindex
 
-	aktuellesJahr := time.Now().Year()
+	aktuellesJahr := w.Bewertungsjahr()
 
 	// KORRIGIERT: Abschreibung beginnt im Jahr NACH Erstellung
 	abschreibungsjahre := aktuellesJahr - laube.Erstellungsjahr - 1
@@ -392,6 +398,15 @@ func (w *Wertermittlung) BerechneLaubeWert(laube LaubeDetails, aktuellerBauindex
 	return math.Max(zeitwert, mindestRestwert)
 }
 
+// Bewertungsjahr ist das Jahr, bis zu dem abgeschrieben wird. Eine Korrektur
+// behält das Datum ihrer Wertermittlung und rechnet deshalb nicht bis heute.
+func (w *Wertermittlung) Bewertungsjahr() int {
+	if w.Datum.IsZero() {
+		return time.Now().Year()
+	}
+	return w.Datum.Year()
+}
+
 // NEU: Validierungsfunktion für manuelle Eingabe
 func (l *LaubeDetails) ValidiereManuellEingabe() []string {
 	var fehler []string
@@ -417,6 +432,14 @@ func (w *Wertermittlung) BerechneGesamtwert() {
 
 var errUngueltigeZahl = errors.New("die Eingaben enthalten eine ungültige oder zu große Zahl")
 
+// ErrWertermittlungVeraltet meldet eine Korrektur auf Grundlage eines Stands,
+// den inzwischen jemand geändert oder gelöscht hat.
+var ErrWertermittlungVeraltet = errors.New("diese Wertermittlung wurde inzwischen geändert; öffnen Sie sie erneut und übernehmen Sie Ihre Eingaben")
+
+// Save legt ohne ID eine neue Wertermittlung samt Momentaufnahme des Pächters an.
+// Mit ID korrigiert es die vorhandene, aber nur in der geladenen Version; Pächter
+// und Inspektion bleiben dabei stehen. Vorgang ist in der Tabelle eindeutig: Ein
+// zweites Speichern mit derselben Kennung scheitert, statt zu verdoppeln.
 func (w *Wertermittlung) Save() error {
 	w.BerechneGesamtwert()
 
@@ -433,11 +456,19 @@ func (w *Wertermittlung) Save() error {
 	}
 
 	if w.ID == 0 {
+		paechter, err := heutigerPaechterStand(w.ParzelleID)
+		if err != nil {
+			return err
+		}
+		w.Paechter, w.Version = paechter, 1
+		name, adresse, email := paechter.werte()
 		query := `INSERT INTO wertermittlungen (parzelle_id, inspektion_id, datum, laube_wert, 
-                  baulichkeiten_wert, gemuese_wert, obst_wert, zier_wert, gesamt_wert, details) 
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                  baulichkeiten_wert, gemuese_wert, obst_wert, zier_wert, gesamt_wert, details,
+                  paechter_name, paechter_adresse, paechter_email, vorgang)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))`
 		result, err := DB.Exec(query, w.ParzelleID, w.InspektionID, w.Datum, w.LaubeWert,
-			w.BaulichkeitenWert, w.GemuseWert, w.ObstWert, w.ZierWert, w.GesamtWert, string(detailsJSON))
+			w.BaulichkeitenWert, w.GemuseWert, w.ObstWert, w.ZierWert, w.GesamtWert, string(detailsJSON),
+			name, adresse, email, w.Vorgang)
 		if err != nil {
 			return err
 		}
@@ -445,10 +476,19 @@ func (w *Wertermittlung) Save() error {
 		w.ID = int(id)
 	} else {
 		query := `UPDATE wertermittlungen SET datum=?, laube_wert=?, baulichkeiten_wert=?, 
-                  gemuese_wert=?, obst_wert=?, zier_wert=?, gesamt_wert=?, details=? WHERE id=?`
-		_, err := DB.Exec(query, w.Datum, w.LaubeWert, w.BaulichkeitenWert, w.GemuseWert,
-			w.ObstWert, w.ZierWert, w.GesamtWert, string(detailsJSON), w.ID)
-		return err
+                  gemuese_wert=?, obst_wert=?, zier_wert=?, gesamt_wert=?, details=?,
+                  version=version+1, vorgang=NULLIF(?, '') WHERE id=? AND parzelle_id=? AND version=?`
+		result, err := DB.Exec(query, w.Datum, w.LaubeWert, w.BaulichkeitenWert, w.GemuseWert,
+			w.ObstWert, w.ZierWert, w.GesamtWert, string(detailsJSON), w.Vorgang, w.ID, w.ParzelleID, w.Version)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrWertermittlungVeraltet
+		}
+		w.Version++
 	}
 	return nil
 }
@@ -477,19 +517,20 @@ func (w *Wertermittlung) detailsLesen(detailsJSON string) error {
 
 var teichTypAltbestand = map[string]string{"5": "F5", "7": "F6", "15": "F7"}
 
-func GetWertermittlungByParzelleID(parzelleID int) (*Wertermittlung, error) {
-	query := `SELECT id, parzelle_id, inspektion_id, datum, laube_wert, baulichkeiten_wert, 
-              gemuese_wert, obst_wert, zier_wert, gesamt_wert, COALESCE(details, ''), erstellt_am
-              FROM wertermittlungen WHERE parzelle_id=? ORDER BY datum DESC LIMIT 1`
-	row := DB.QueryRow(query, parzelleID)
+const wertermittlungColumns = `id, parzelle_id, inspektion_id, datum, laube_wert, baulichkeiten_wert,
+	gemuese_wert, obst_wert, zier_wert, gesamt_wert, COALESCE(details, ''), erstellt_am, paechter_name, paechter_adresse, paechter_email,
+	version, COALESCE(vorgang, '')`
 
+// scanWertermittlung liest eine mit wertermittlungColumns abgefragte Zeile.
+func scanWertermittlung(scan func(dest ...interface{}) error) (*Wertermittlung, error) {
 	var w Wertermittlung
 	var detailsJSON string
 	var inspektionID sql.NullInt64
+	var paechter paechterSpalten
 
-	err := row.Scan(&w.ID, &w.ParzelleID, &inspektionID, &w.Datum, &w.LaubeWert,
+	err := scan(&w.ID, &w.ParzelleID, &inspektionID, &w.Datum, &w.LaubeWert,
 		&w.BaulichkeitenWert, &w.GemuseWert, &w.ObstWert, &w.ZierWert, &w.GesamtWert,
-		&detailsJSON, &w.ErstelltAm)
+		&detailsJSON, &w.ErstelltAm, &paechter.name, &paechter.adresse, &paechter.email, &w.Version, &w.Vorgang)
 	if err != nil {
 		return nil, err
 	}
@@ -498,9 +539,22 @@ func GetWertermittlungByParzelleID(parzelleID int) (*Wertermittlung, error) {
 		id := int(inspektionID.Int64)
 		w.InspektionID = &id
 	}
+	w.Paechter = paechter.stand()
 	if err := w.detailsLesen(detailsJSON); err != nil {
 		return nil, err
 	}
 
 	return &w, nil
+}
+
+func GetWertermittlungByParzelleID(parzelleID int) (*Wertermittlung, error) {
+	return scanWertermittlung(DB.QueryRow(`SELECT `+wertermittlungColumns+`
+              FROM wertermittlungen WHERE parzelle_id=? ORDER BY datum DESC, id DESC LIMIT 1`, parzelleID).Scan)
+}
+
+// WertermittlungGespeichert meldet, ob ein Speichervorgang schon ausgeführt ist.
+func WertermittlungGespeichert(vorgang string) (bool, error) {
+	var vorhanden bool
+	err := DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM wertermittlungen WHERE vorgang = ?)`, vorgang).Scan(&vorhanden)
+	return vorhanden, err
 }

@@ -28,34 +28,42 @@ func toTimePointer(value interface{}) (*time.Time, bool) {
 
 // Wasser - Water consumption record per Parzelle
 type Wasser struct {
-	ID         int       `json:"id"`
-	ParzelleID int       `json:"parzelle_id"`
-	Monat      int       `json:"monat"` // 1-12
-	Jahr       int       `json:"jahr"`
-	Verbrauch  float64   `json:"verbrauch"` // in m³
-	Kosten     float64   `json:"kosten"`    // in EUR
-	Noten      string    `json:"noten"`
-	ErstelltAm time.Time `json:"erstellt_am"`
+	ID         int            `json:"id"`
+	ParzelleID int            `json:"parzelle_id"`
+	Monat      int            `json:"monat"` // 1-12
+	Jahr       int            `json:"jahr"`
+	Verbrauch  float64        `json:"verbrauch"` // in m³
+	Kosten     float64        `json:"kosten"`    // in EUR
+	Noten      string         `json:"noten"`
+	ErstelltAm time.Time      `json:"erstellt_am"`
+	Paechter   *PaechterStand `json:"paechter"` // Pächter bei der Erfassung, nil = nicht erfasst
 }
 
 // Strom - Electricity consumption record per Parzelle
 type Strom struct {
-	ID         int       `json:"id"`
-	ParzelleID int       `json:"parzelle_id"`
-	Monat      int       `json:"monat"` // 1-12
-	Jahr       int       `json:"jahr"`
-	Verbrauch  float64   `json:"verbrauch"` // in kWh
-	Kosten     float64   `json:"kosten"`    // in EUR
-	Noten      string    `json:"noten"`
-	ErstelltAm time.Time `json:"erstellt_am"`
+	ID         int            `json:"id"`
+	ParzelleID int            `json:"parzelle_id"`
+	Monat      int            `json:"monat"` // 1-12
+	Jahr       int            `json:"jahr"`
+	Verbrauch  float64        `json:"verbrauch"` // in kWh
+	Kosten     float64        `json:"kosten"`    // in EUR
+	Noten      string         `json:"noten"`
+	ErstelltAm time.Time      `json:"erstellt_am"`
+	Paechter   *PaechterStand `json:"paechter"` // Pächter bei der Erfassung, nil = nicht erfasst
 }
 
 // SaveWasser saves a water consumption record
 func (w *Wasser) Save() error {
 	if w.ID == 0 {
-		query := `INSERT INTO wasser (parzelle_id, monat, jahr, verbrauch, kosten, noten) 
-                  VALUES (?, ?, ?, ?, ?, ?)`
-		result, err := DB.Exec(query, w.ParzelleID, w.Monat, w.Jahr, w.Verbrauch, w.Kosten, w.Noten)
+		paechter, err := heutigerPaechterStand(w.ParzelleID)
+		if err != nil {
+			return err
+		}
+		w.Paechter, w.ErstelltAm = paechter, time.Now().UTC()
+		name, adresse, email := paechter.werte()
+		query := `INSERT INTO wasser (parzelle_id, monat, jahr, verbrauch, kosten, noten, erstellt_am, paechter_name, paechter_adresse, paechter_email)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		result, err := DB.Exec(query, w.ParzelleID, w.Monat, w.Jahr, w.Verbrauch, w.Kosten, w.Noten, w.ErstelltAm, name, adresse, email)
 		if err != nil {
 			return err
 		}
@@ -72,9 +80,15 @@ func (w *Wasser) Save() error {
 // SaveStrom saves an electricity consumption record
 func (s *Strom) Save() error {
 	if s.ID == 0 {
-		query := `INSERT INTO strom (parzelle_id, monat, jahr, verbrauch, kosten, noten) 
-                  VALUES (?, ?, ?, ?, ?, ?)`
-		result, err := DB.Exec(query, s.ParzelleID, s.Monat, s.Jahr, s.Verbrauch, s.Kosten, s.Noten)
+		paechter, err := heutigerPaechterStand(s.ParzelleID)
+		if err != nil {
+			return err
+		}
+		s.Paechter, s.ErstelltAm = paechter, time.Now().UTC()
+		name, adresse, email := paechter.werte()
+		query := `INSERT INTO strom (parzelle_id, monat, jahr, verbrauch, kosten, noten, erstellt_am, paechter_name, paechter_adresse, paechter_email)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		result, err := DB.Exec(query, s.ParzelleID, s.Monat, s.Jahr, s.Verbrauch, s.Kosten, s.Noten, s.ErstelltAm, name, adresse, email)
 		if err != nil {
 			return err
 		}
@@ -88,9 +102,31 @@ func (s *Strom) Save() error {
 	return nil
 }
 
+const ablesungColumns = `id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am, paechter_name, paechter_adresse, paechter_email`
+
+func scanWasser(scan func(dest ...interface{}) error) (*Wasser, error) {
+	var w Wasser
+	var paechter paechterSpalten
+	if err := scan(&w.ID, &w.ParzelleID, &w.Monat, &w.Jahr, &w.Verbrauch, &w.Kosten, &w.Noten, &w.ErstelltAm,
+		&paechter.name, &paechter.adresse, &paechter.email); err != nil {
+		return nil, err
+	}
+	w.Paechter = paechter.stand()
+	return &w, nil
+}
+
+func scanStrom(scan func(dest ...interface{}) error) (*Strom, error) {
+	w, err := scanWasser(scan)
+	if err != nil {
+		return nil, err
+	}
+	s := Strom(*w)
+	return &s, nil
+}
+
 // GetWasserByParzelle gets all water records for a parzelle
 func GetWasserByParzelle(parzelleID int) ([]Wasser, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am
+	query := `SELECT ` + ablesungColumns + `
               FROM wasser WHERE parzelle_id=? ORDER BY jahr DESC, monat DESC`
 	rows, err := DB.Query(query, parzelleID)
 	if err != nil {
@@ -100,19 +136,18 @@ func GetWasserByParzelle(parzelleID int) ([]Wasser, error) {
 
 	var records []Wasser
 	for rows.Next() {
-		var w Wasser
-		err := rows.Scan(&w.ID, &w.ParzelleID, &w.Monat, &w.Jahr, &w.Verbrauch, &w.Kosten, &w.Noten, &w.ErstelltAm)
+		w, err := scanWasser(rows.Scan)
 		if err != nil {
 			return nil, err
 		}
-		records = append(records, w)
+		records = append(records, *w)
 	}
 	return records, rows.Err()
 }
 
 // GetStromByParzelle gets all electricity records for a parzelle
 func GetStromByParzelle(parzelleID int) ([]Strom, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am
+	query := `SELECT ` + ablesungColumns + `
               FROM strom WHERE parzelle_id=? ORDER BY jahr DESC, monat DESC`
 	rows, err := DB.Query(query, parzelleID)
 	if err != nil {
@@ -122,12 +157,11 @@ func GetStromByParzelle(parzelleID int) ([]Strom, error) {
 
 	var records []Strom
 	for rows.Next() {
-		var s Strom
-		err := rows.Scan(&s.ID, &s.ParzelleID, &s.Monat, &s.Jahr, &s.Verbrauch, &s.Kosten, &s.Noten, &s.ErstelltAm)
+		s, err := scanStrom(rows.Scan)
 		if err != nil {
 			return nil, err
 		}
-		records = append(records, s)
+		records = append(records, *s)
 	}
 	return records, rows.Err()
 }
@@ -137,57 +171,29 @@ func GetStromByParzelle(parzelleID int) ([]Strom, error) {
 // Karte in der Parzellen-Akte reicht der letzte Eintrag; die volle Historie
 // liefert GetWasserByParzelle.
 func GetLetzteWasserablesung(parzelleID int) (*Wasser, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am
+	query := `SELECT ` + ablesungColumns + `
               FROM wasser WHERE parzelle_id=? ORDER BY jahr DESC, monat DESC LIMIT 1`
-	row := DB.QueryRow(query, parzelleID)
-
-	var w Wasser
-	err := row.Scan(&w.ID, &w.ParzelleID, &w.Monat, &w.Jahr, &w.Verbrauch, &w.Kosten, &w.Noten, &w.ErstelltAm)
-	if err != nil {
-		return nil, err
-	}
-	return &w, nil
+	return scanWasser(DB.QueryRow(query, parzelleID).Scan)
 }
 
 // GetLetzteStromablesung liefert analog zu GetLetzteWasserablesung die
 // neueste Stromablesung einer Parzelle.
 func GetLetzteStromablesung(parzelleID int) (*Strom, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am
+	query := `SELECT ` + ablesungColumns + `
               FROM strom WHERE parzelle_id=? ORDER BY jahr DESC, monat DESC LIMIT 1`
-	row := DB.QueryRow(query, parzelleID)
-
-	var s Strom
-	err := row.Scan(&s.ID, &s.ParzelleID, &s.Monat, &s.Jahr, &s.Verbrauch, &s.Kosten, &s.Noten, &s.ErstelltAm)
-	if err != nil {
-		return nil, err
-	}
-	return &s, nil
+	return scanStrom(DB.QueryRow(query, parzelleID).Scan)
 }
 
 // GetWasserByID retrieves a single water record
 func GetWasserByID(id int) (*Wasser, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am FROM wasser WHERE id=?`
-	row := DB.QueryRow(query, id)
-
-	var w Wasser
-	err := row.Scan(&w.ID, &w.ParzelleID, &w.Monat, &w.Jahr, &w.Verbrauch, &w.Kosten, &w.Noten, &w.ErstelltAm)
-	if err != nil {
-		return nil, err
-	}
-	return &w, nil
+	query := `SELECT ` + ablesungColumns + ` FROM wasser WHERE id=?`
+	return scanWasser(DB.QueryRow(query, id).Scan)
 }
 
 // GetStromByID retrieves a single electricity record
 func GetStromByID(id int) (*Strom, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am FROM strom WHERE id=?`
-	row := DB.QueryRow(query, id)
-
-	var s Strom
-	err := row.Scan(&s.ID, &s.ParzelleID, &s.Monat, &s.Jahr, &s.Verbrauch, &s.Kosten, &s.Noten, &s.ErstelltAm)
-	if err != nil {
-		return nil, err
-	}
-	return &s, nil
+	query := `SELECT ` + ablesungColumns + ` FROM strom WHERE id=?`
+	return scanStrom(DB.QueryRow(query, id).Scan)
 }
 
 // DeleteWasser deletes a water record

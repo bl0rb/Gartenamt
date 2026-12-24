@@ -44,6 +44,20 @@
                         </div>
                     </div>
 
+                    {{if .NameGeaendert}}
+                    <fieldset class="alert alert-warning">
+                        <legend class="fs-6 fw-bold">Bisher eingetragen: {{if .BisherigerName}}{{.BisherigerName}}{{else}}kein Pächter{{end}}. Was hat sich geändert?</legend>
+                        <div class="form-check">
+                            <input class="form-check-input" type="radio" name="paechter_aenderung" id="paechter_wechsel" value="wechsel" {{if eq .PaechterAenderung "wechsel"}}checked{{end}}>
+                            <label class="form-check-label" for="paechter_wechsel"><strong>Pächterwechsel</strong> – Inspektion, Wertermittlung und Abrechnung beginnen für den neuen Stand von vorn. Bitte auch E-Mail, Telefon, Anschrift und Kündigungsdatum prüfen, sie werden wie eingetragen übernommen.</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="radio" name="paechter_aenderung" id="paechter_korrektur" value="korrektur" {{if eq .PaechterAenderung "korrektur"}}checked{{end}}>
+                            <label class="form-check-label" for="paechter_korrektur"><strong>Korrektur der Schreibweise</strong> – es bleibt derselbe Pächter, alle Vorgänge zählen weiter.</label>
+                        </div>
+                    </fieldset>
+                    {{end}}
+
                     <!-- NEU: Email und Telefon -->
                     <div class="row">
                         <div class="col-md-6">

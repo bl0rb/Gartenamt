@@ -202,15 +202,34 @@ func TestInspektionLoeschenMitWertermittlungen(t *testing.T) {
 		e.session, "/protokolle")
 	assertEnthaelt(t, "Dialog", strings.Join(texte.Text, "\n"), "1 mit dieser Inspektion verknüpfte", "keine Wertermittlung verknüpft")
 
-	loeschen := func(id int) {
+	// Das Formular sendet die im Dialog genannte Zahl mit.
+	gesendet := runBrowser(t, nacheinander(e), `
+		window.bootstrap = bootstrap = { Modal: class { show() {} } };
+		const neu = document.createElement; let form;
+		document.createElement = tag => { const el = neu.call(document, tag); if (tag === 'form') { form = el; el.submit = () => {}; } return el; };
+		confirmDeleteInspektion(1, '12a', 1); executeInspektionLoesung();
+		return form.children.map(c => c.name + '=' + c.value).join('&');`, e.session, "/protokolle")
+	if got := string(gesendet.Value); got != `"bestaetigung=LOESCHEN&wertermittlungen=1"` {
+		t.Errorf("Formular sendet %s, Fehler %v", got, gesendet.Errors)
+	}
+
+	// Kündigte der Dialog keine oder eine andere Zahl an, geht nichts verloren.
+	for _, anzahl := range []string{"", "0", "2"} {
+		rec := e.request(t, "/protokolle/inspektionen/1/delete", url.Values{"bestaetigung": {"LOESCHEN"}, "wertermittlungen": {anzahl}}, e.session)
+		if n := zaehle(t, models.DB, `SELECT (SELECT COUNT(*) FROM inspektionen WHERE id = 1) * 10 + (SELECT COUNT(*) FROM wertermittlungen)`); rec.Code != http.StatusConflict || n != 12 {
+			t.Errorf("Ankündigung %q: Status %d, Bestand %d", anzahl, rec.Code, n)
+		}
+	}
+
+	loeschen := func(id, wertermittlungen int) {
 		t.Helper()
-		if rec := e.request(t, fmt.Sprintf("/protokolle/inspektionen/%d/delete", id), url.Values{"bestaetigung": {"LOESCHEN"}}, e.session); rec.Code != http.StatusSeeOther {
+		if rec := e.request(t, fmt.Sprintf("/protokolle/inspektionen/%d/delete", id), url.Values{"bestaetigung": {"LOESCHEN"}, "wertermittlungen": {fmt.Sprint(wertermittlungen)}}, e.session); rec.Code != http.StatusSeeOther {
 			t.Errorf("Inspektion %d: Status %d %s", id, rec.Code, rec.Body)
 		}
 	}
 	// Scheitert die Inspektion, bleibt auch die Wertermittlung.
 	sitzungExec(t, `CREATE TRIGGER sperre BEFORE DELETE ON inspektionen BEGIN SELECT RAISE(ABORT, 'gesperrt'); END`)
-	if rec := e.request(t, "/protokolle/inspektionen/1/delete", url.Values{"bestaetigung": {"LOESCHEN"}, "force_delete": {"true"}}, e.session); rec.Code != http.StatusInternalServerError {
+	if rec := e.request(t, "/protokolle/inspektionen/1/delete", url.Values{"bestaetigung": {"LOESCHEN"}, "wertermittlungen": {"1"}}, e.session); rec.Code != http.StatusInternalServerError {
 		t.Errorf("gesperrt: Status %d", rec.Code)
 	}
 	if n := zaehle(t, models.DB, `SELECT COUNT(*) FROM wertermittlungen`); n != 2 {
@@ -218,8 +237,8 @@ func TestInspektionLoeschenMitWertermittlungen(t *testing.T) {
 	}
 	sitzungExec(t, `DROP TRIGGER sperre`)
 
-	loeschen(1)
-	loeschen(2)
+	loeschen(1, 1)
+	loeschen(2, 0)
 	if n := zaehle(t, models.DB, `SELECT COUNT(*) * 10 + MAX(id) FROM wertermittlungen`); n != 12 {
 		t.Errorf("verbleibende Wertermittlungen: %d", n)
 	}

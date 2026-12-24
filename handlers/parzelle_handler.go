@@ -211,6 +211,26 @@ func getConfiguredVerein() (string, error) {
 	return strings.TrimSpace(org.Name), nil
 }
 
+// Antworten auf die Frage, was eine Änderung des Pächternamens bedeutet.
+const (
+	paechterWechsel   = "wechsel"
+	paechterKorrektur = "korrektur"
+)
+
+// paechterdaten ist der Teil der Parzelle, dessen Änderung im Audit-Log steht.
+type paechterdaten struct {
+	Name, Email, Telefon, Strasse, Hausnr, PLZ, Ort, Adresse, PaechterSeit string
+}
+
+func paechterdatenVon(p *models.Parzelle) paechterdaten {
+	d := paechterdaten{Name: p.PaechterName, Email: p.Email, Telefon: p.Telefon, Strasse: p.PaechterStrasse,
+		Hausnr: p.PaechterHausnr, PLZ: p.PaechterPLZ, Ort: p.PaechterOrt, Adresse: p.PaechterAdress}
+	if p.PaechterSeit != nil {
+		d.PaechterSeit = p.PaechterSeit.Format(time.RFC3339)
+	}
+	return d
+}
+
 func renderParzelleForm(w http.ResponseWriter, r *http.Request, title string, parzelle models.Parzelle, isEdit bool, errMsg string) {
 	organizationName, err := getConfiguredVerein()
 	if err != nil {
@@ -225,6 +245,16 @@ func renderParzelleForm(w http.ResponseWriter, r *http.Request, title string, pa
 	if r.Method == http.MethodPost {
 		groesse, kuendigung = r.FormValue("groesse"), r.FormValue("kuendigung_datum")
 	}
+	// Weicht der Name vom gespeicherten ab, fragt das Formular nach dem Grund.
+	bisher, nameGeaendert := "", false
+	if isEdit && r.Method == http.MethodPost {
+		stored, err := models.GetParzelleByID(parzelle.ID)
+		if err != nil {
+			renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
+			return
+		}
+		bisher, nameGeaendert = stored.PaechterName, stored.PaechterName != parzelle.PaechterName
+	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/parzelle_neu.html"))
 	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
@@ -233,6 +263,9 @@ func renderParzelleForm(w http.ResponseWriter, r *http.Request, title string, pa
 		"Groesse":           groesse,
 		"KuendigungDatum":   kuendigung,
 		"IsEdit":            isEdit,
+		"NameGeaendert":     nameGeaendert,
+		"BisherigerName":    bisher,
+		"PaechterAenderung": r.FormValue("paechter_aenderung"),
 		"Error":             errMsg,
 		"OrganizationName":  organizationName,
 		"ParzellenBasePath": parzellenBasePath(r),
@@ -340,9 +373,26 @@ func ParzelleEditHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == "POST" {
+		vorher := *parzelle
 		if err := populateParzelleFromForm(parzelle, r); err != nil {
 			renderParzelleForm(w, r, "Parzelle bearbeiten", *parzelle, true, parzelleFormErrorMessage(err))
 			return
+		}
+
+		// Ein neuer Name kann ein neuer Pächter sein oder ein Tippfehler. Das
+		// entscheidet, welche Vorgänge zum laufenden Pachtverhältnis zählen.
+		aktion := "PAECHTERDATEN_GEAENDERT"
+		if parzelle.PaechterName != vorher.PaechterName {
+			switch r.FormValue("paechter_aenderung") {
+			case paechterWechsel:
+				jetzt := time.Now()
+				parzelle.PaechterSeit = &jetzt
+				aktion = "PAECHTERWECHSEL"
+			case paechterKorrektur:
+			default:
+				renderParzelleForm(w, r, "Parzelle bearbeiten", *parzelle, true, "Der Pächtername ist geändert. Bitte geben Sie an, ob ein Pächterwechsel oder eine Korrektur der Schreibweise vorliegt.")
+				return
+			}
 		}
 
 		if strings.TrimSpace(parzelle.Verein) == "" {
@@ -357,6 +407,9 @@ func ParzelleEditHandler(w http.ResponseWriter, r *http.Request) {
 			// allen eingegebenen Werten rendern.
 			renderParzelleForm(w, r, "Parzelle bearbeiten", *parzelle, true, parzelleSaveErrorMessage(saveErr))
 			return
+		}
+		if alt, neu := paechterdatenVon(&vorher), paechterdatenVon(parzelle); alt != neu {
+			writeAudit(r, aktion, "Pächterdaten der Parzelle "+parzelle.Nummer+" geändert", alt, neu)
 		}
 
 		http.Redirect(w, r, parzellenBasePath(r)+"/"+strconv.Itoa(parzelle.ID), http.StatusSeeOther)
@@ -376,14 +429,23 @@ func ParzelleDetailHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Aktuelle Inspektion und Wertermittlung laden
-	inspektion, err := models.GetInspektionByParzelleID(id)
-	if lesefehler(err) != nil {
+	// Inspektion und Wertermittlung des laufenden Pachtverhältnisses laden
+	inspektion, err := aktuelleInspektion(parzelle)
+	if err != nil {
 		renderLadefehler(w, r, err, "")
 		return
 	}
 	wertermittlung, err := models.GetWertermittlungByParzelleID(id)
 	if lesefehler(err) != nil {
+		renderLadefehler(w, r, err, "")
+		return
+	}
+	if wertermittlung != nil && !parzelle.BetrifftHeutigenPaechter(wertermittlung.Datum) {
+		wertermittlung = nil
+	}
+	// Auch die Protokolle früherer Pächter bleiben in der Akte abrufbar.
+	protokolle, err := models.GetProtokolleByParzelleID(id)
+	if err != nil {
 		renderLadefehler(w, r, err, "")
 		return
 	}
@@ -427,6 +489,7 @@ func ParzelleDetailHandler(w http.ResponseWriter, r *http.Request) {
 		"Parzelle":             parzelle,
 		"Inspektion":           inspektion,
 		"Wertermittlung":       wertermittlung,
+		"Protokolle":           protokolle,
 		"HatRechnungshistorie": hatRechnungshistorie,
 		"LetzteWasser":         letzteWasser,
 		"LetzterStrom":         letzterStrom,

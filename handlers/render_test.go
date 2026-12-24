@@ -94,6 +94,7 @@ func testRouter() http.Handler {
 		{"/parzellen/{parzelle_id}/invoice", "invoices.manage", InvoicePreviewHandler},
 		{"/parzellen/{parzelle_id}/invoice/history", "invoices.manage", InvoiceHistoryHandler},
 		{"/parzellen/{parzelle_id}/invoice/pdf", "invoices.manage", InvoicePDFDownloadHandler},
+		{"/parzellen/{parzelle_id}/invoice/assign", "invoices.manage", AblesungZuordnenHandler},
 		{"/parzellen/{parzelle_id}/email/send", "invoices.manage", SendParzelleEmailHandler},
 		{"/parzellen/{parzelle_id}/email/info", "mail.send", SendParzelleInfoMailHandler},
 		{"/parzellen/{parzelle_id}/email/history", "mail.send", ParzelleEmailHistoryHandler},

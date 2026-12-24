@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -27,6 +28,18 @@ type invoiceHistoryEntry struct {
 	WasserKosten float64 `json:"wasser_kosten"`
 	StromKosten  float64 `json:"strom_kosten"`
 	TotalKosten  float64 `json:"total_kosten"`
+	Paechter     string  `json:"paechter"`   // Pächter bei der Erfassung, bei verschiedenen alle
+	Unassigned   bool    `json:"unassigned"` // mindestens eine Ablesung ohne Pächter
+}
+
+// paechterErgaenzen übernimmt den Pächter einer Ablesung in die Anzeige.
+func (e *invoiceHistoryEntry) paechterErgaenzen(paechter *models.PaechterStand) {
+	e.Unassigned = e.Unassigned || paechter == nil
+	if name := paechter.Anzeige(); e.Paechter == "" {
+		e.Paechter = name
+	} else if e.Paechter != name {
+		e.Paechter += " / " + name
+	}
 }
 
 // ablesungEingabe ist der Körper einer neuen Ablesung. Zeiger unterscheiden
@@ -327,9 +340,30 @@ func InvoicePreviewHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Wie im PDF gilt der Pächter bei der Erfassung. Ohne Ablesung für den
+	// Zeitraum gibt es noch keine Rechnung, dann steht dort der heutige.
+	paechter := parzelle.PaechterStand()
+	monat, monatErr := strconv.Atoi(month)
+	jahr, jahrErr := strconv.Atoi(year)
+	if monatErr == nil && jahrErr == nil {
+		data, err := services.LoadInvoiceDocumentData(parzelleID, monat, jahr, invoiceType)
+		if errors.Is(err, services.ErrVerschiedenePaechter) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if err != nil {
+			httpLadefehler(w, r, err, "")
+			return
+		}
+		if data.Wasser != nil && invoiceType != "strom" || data.Strom != nil && invoiceType != "wasser" {
+			paechter = data.Paechter
+		}
+	}
+
 	// Build invoice data
 	invoiceData := map[string]interface{}{
 		"parzelle":     parzelle,
+		"paechter":     paechter,
 		"organization": org,
 		"month":        month,
 		"year":         year,
@@ -416,6 +450,10 @@ func InvoicePDFDownloadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pdfData, err := services.LoadInvoiceDocumentData(parzelleID, month, year, invoiceType)
+	if errors.Is(err, services.ErrVerschiedenePaechter) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
 		http.Error(w, "Rechnungsdaten konnten nicht geladen werden", http.StatusInternalServerError)
 		return
@@ -533,6 +571,7 @@ func buildInvoiceHistory(parzelleID int) ([]invoiceHistoryEntry, error) {
 			index[key] = entry
 		}
 		entry.HasWasser = true
+		entry.paechterErgaenzen(record.Paechter)
 		entry.WasserKosten = record.Kosten
 		entry.TotalKosten = entry.WasserKosten + entry.StromKosten
 	}
@@ -545,6 +584,7 @@ func buildInvoiceHistory(parzelleID int) ([]invoiceHistoryEntry, error) {
 			index[key] = entry
 		}
 		entry.HasStrom = true
+		entry.paechterErgaenzen(record.Paechter)
 		entry.StromKosten = record.Kosten
 		entry.TotalKosten = entry.WasserKosten + entry.StromKosten
 	}

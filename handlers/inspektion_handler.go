@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"github.com/bl0rb/gartenamt/models"
+	"github.com/bl0rb/gartenamt/services"
 	"html/template"
 	"log"
 	"net/http"
@@ -93,6 +94,19 @@ func inspektionPruefen(i *models.Inspektion) string {
 	return ""
 }
 
+// aktuelleInspektion liefert die jüngste Inspektion des laufenden
+// Pachtverhältnisses, nil wenn es keine gibt.
+func aktuelleInspektion(parzelle *models.Parzelle) (*models.Inspektion, error) {
+	inspektion, err := models.GetInspektionByParzelleID(parzelle.ID)
+	if err != nil {
+		return nil, lesefehler(err)
+	}
+	if !parzelle.BetrifftHeutigenPaechter(inspektion.Datum) {
+		return nil, nil
+	}
+	return inspektion, nil
+}
+
 func InspektionHandler(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	parzelleID, err := strconv.Atoi(vars["parzelle_id"])
@@ -154,8 +168,8 @@ func InspektionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	inspektion, err := models.GetInspektionByParzelleID(parzelleID)
-	if lesefehler(err) != nil {
+	inspektion, err := aktuelleInspektion(parzelle)
+	if err != nil {
 		renderLadefehler(w, r, err, "")
 		return
 	}
@@ -169,6 +183,18 @@ func InspektionHandler(w http.ResponseWriter, r *http.Request) {
 		"Today":                time.Now().Format("2006-01-02"),
 		"ParzellenBasePath":    parzellenBasePath(r),
 	}))
+}
+
+// pdfPaechter druckt die Zeile zum Pächter in den Stammdatenblock der
+// Protokolle. Die Schrift steht auf der fetten Beschriftung.
+func pdfPaechter(pdf *gofpdf.Fpdf, tr func(string) string, paechter *models.PaechterStand) {
+	if paechter == nil {
+		pdf.Cell(87, 5, tr(models.PaechterNichtErfasst))
+		return
+	}
+	pdf.Cell(22, 5, tr("Pächter:"))
+	pdf.SetFont("Arial", "", 9)
+	pdf.Cell(65, 5, tr(paechter.Name))
 }
 
 func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
@@ -187,7 +213,7 @@ func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
 	}
 
 	pdf := gofpdf.New("P", "mm", "A4", "")
-	tr := pdf.UnicodeTranslatorFromDescriptor("")
+	tr := services.PDFTranslator(pdf)
 
 	// Footer
 	pdf.SetFooterFunc(func() {
@@ -242,9 +268,7 @@ func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
 	if inspektion.Frist != nil {
 		pdf.SetFont("Arial", "B", 9)
 		pdf.SetXY(leftX+3, 47)
-		pdf.Cell(22, 5, tr("Pächter:"))
-		pdf.SetFont("Arial", "", 9)
-		pdf.Cell(65, 5, tr(parzelle.PaechterName))
+		pdfPaechter(pdf, tr, inspektion.Paechter)
 	}
 
 	// Rechte Spalte
@@ -265,9 +289,7 @@ func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
 	if inspektion.Frist == nil {
 		pdf.SetFont("Arial", "B", 9)
 		pdf.SetXY(leftX+3, 47)
-		pdf.Cell(22, 5, tr("Pächter:"))
-		pdf.SetFont("Arial", "", 9)
-		pdf.Cell(65, 5, tr(parzelle.PaechterName))
+		pdfPaechter(pdf, tr, inspektion.Paechter)
 	}
 
 	// ── Mängelliste ─────────────────────────────────────────────────

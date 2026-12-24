@@ -15,7 +15,7 @@
     <div class="col-12">
         <h2>Wertermittlung - Parzelle {{.Parzelle.Nummer}}</h2>
         <p class="text-muted mb-4">
-            <strong>Pächter:</strong> {{.Parzelle.PaechterName}} |
+            <strong>Pächter:</strong> {{if .Korrektur}}{{.Korrektur.Paechter.Anzeige}}{{else}}{{.Parzelle.PaechterName}}{{end}} |
             <strong>Größe:</strong> {{.Parzelle.Groesse}} m² |
             <strong>Verein:</strong> {{.Parzelle.Verein}}
         </p>
@@ -27,7 +27,36 @@
             Im Standard gelten die Hamburger Richtlinien des Landesbundes der Gartenfreunde in Hamburg e.V.
         </div>
 
+        {{if .Voraussetzungen}}
+        <div class="alert alert-warning" role="status">
+            <strong><i class="fas fa-exclamation-triangle"></i> Fehlende Voraussetzungen</strong>
+            <div>Speichern ist möglich. Die Punkte werden im Protokoll vermerkt.</div>
+            <ul class="mb-0">
+                {{range .Voraussetzungen}}<li>{{.}}</li>{{end}}
+            </ul>
+        </div>
+        {{end}}
+
+        {{if .Korrektur}}
+        <div class="alert alert-warning" role="status">
+            <strong><i class="fas fa-pen"></i> Korrektur der Wertermittlung Nr. {{.Korrektur.ID}} vom {{.Korrektur.Datum.Format "02.01.2006"}}</strong>
+            <div>Speichern überschreibt diese Wertermittlung und vermerkt alten und neuen Stand im Audit-Log.
+                Datum, Pächter und Bauindex bleiben, Zier- und Gemüsepreise kommen aus den heutigen Stammdaten.
+                <a href="/wertermittlung/{{.Parzelle.ID}}">Stattdessen eine neue Wertermittlung anlegen</a></div>
+        </div>
+        {{else if .Wertermittlung}}
+        <div class="alert alert-info">
+            Das Formular ist mit der Wertermittlung vom {{.Wertermittlung.Datum.Format "02.01.2006"}} ({{.Wertermittlung.Paechter.Anzeige}}) vorbelegt.
+            Speichern legt eine neue Wertermittlung an, die vorhandene bleibt erhalten.
+        </div>
+        {{end}}
+
         <form method="POST" id="wertermittlungForm" class="needs-validation" novalidate>
+            <input type="hidden" name="formular_id" id="formular_id" value="{{.FormularID}}">
+            {{if .Korrektur}}
+            <input type="hidden" name="korrektur_id" id="korrektur_id" value="{{.Korrektur.ID}}">
+            <input type="hidden" name="korrektur_version" id="korrektur_version" value="{{.KorrekturVersion}}">
+            {{end}}
 
             <!-- Wizard-Fortschrittsleiste: nummerierte Schritte, nur besuchte/gültige
                  Schritte sind per Klick/Tastatur anspringbar (siehe stepperClick unten). -->
@@ -609,7 +638,7 @@
                                 <i class="fas fa-calculator"></i> Berechnung anzeigen
                             </button>
                             <button type="submit" class="btn btn-success" id="btn-speichern" disabled>
-                                <i class="fas fa-save"></i> Wertermittlung speichern
+                                <i class="fas fa-save"></i> {{if .Korrektur}}Korrektur speichern{{else}}Neue Wertermittlung speichern{{end}}
                             </button>
                         </div>
                     </div>
@@ -665,7 +694,7 @@
         {{if .Wertermittlung}}
         <div class="card mt-4">
             <div class="card-header">
-                <h5 class="mb-0">Gespeicherte Wertermittlung vom {{.Wertermittlung.Datum.Format "02.01.2006"}}</h5>
+                <h5 class="mb-0">Gespeicherte Wertermittlung vom {{.Wertermittlung.Datum.Format "02.01.2006"}} ({{.Wertermittlung.Paechter.Anzeige}})</h5>
             </div>
             <div class="card-body">
                 <div class="row text-center">
@@ -718,6 +747,15 @@
                 </div>
                 {{end}}
 
+                {{if .Wertermittlung.Details.Voraussetzungen}}
+                <div class="alert alert-warning mt-3">
+                    <strong><i class="fas fa-exclamation-triangle"></i> Fehlende Voraussetzungen bei der Wertermittlung:</strong>
+                    <ul class="mb-0">
+                        {{range .Wertermittlung.Details.Voraussetzungen}}<li>{{.}}</li>{{end}}
+                    </ul>
+                </div>
+                {{end}}
+
                 {{if .Wertermittlung.Details.Hinweise}}
                 <div class="alert alert-warning mt-3">
                     <strong><i class="fas fa-exclamation-triangle"></i> Abweichungen von den Richtwerten:</strong>
@@ -731,6 +769,11 @@
                     <a href="/protokoll/wertermittlung/{{.Wertermittlung.ID}}" class="btn btn-primary">
                         <i class="fas fa-file-pdf"></i> PDF Protokoll herunterladen
                     </a>
+                    {{if not .Korrektur}}
+                    <a href="/wertermittlung/{{.Parzelle.ID}}?korrektur_id={{.Wertermittlung.ID}}" class="btn btn-outline-secondary">
+                        <i class="fas fa-pen"></i> Diese Wertermittlung korrigieren
+                    </a>
+                    {{end}}
                 </div>
             </div>
         </div>
@@ -760,6 +803,11 @@ let preiseGeladen = false;
 // Obergrenzen der Richtlinie, dieselben Werte wie auf dem Server
 const RICHTWERTE = {{.Richtwerte}};
 const FRUEHESTES_JAHR = {{.FruehestesJahr}};
+
+// Eine Korrektur rechnet mit Jahr und Bauindex ihrer Wertermittlung (0 = keiner
+// gespeichert), wie auf dem Server.
+const BEWERTUNGSJAHR = {{.Bewertungsjahr}};
+const KORREKTUR_BAUINDEX = {{.KorrekturBauindex}};
 
 // WIZARD-ZUSTAND: currentStep ist der sichtbare Schritt (1-4), maxUnlocked der
 // weiteste per Stepper anspringbare Schritt. Nach einem Speicherfehler startet
@@ -876,7 +924,7 @@ async function ladePreiseVonAPI() {
         obstPreisTabelle = obstData;
         zieranpflanzungsPreise = zierData;
         gemusePreise = gemuseData;
-        aktuellerBauindex = bauindexData.bauindex;
+        aktuellerBauindex = KORREKTUR_BAUINDEX || bauindexData.bauindex;
         document.getElementById('laube_bauindex').textContent = aktuellerBauindex;
         beschrifteZierpreise();
         preiseGeladen = true;
@@ -1022,7 +1070,7 @@ function updateLaubeBerechnung() {
     }
 
     if (herstellungswertProQM > 0 && grundflaeche > 0 && erstellungsjahr > 0) {
-        const aktuellesJahr = new Date().getFullYear();
+        const aktuellesJahr = BEWERTUNGSJAHR;
         const bauindex = aktuellerBauindex; // DYNAMISCH aus API
         const abschreibungProzent = material === 'stein' ? 2.0 : 3.0;
         const maxLebensdauer = material === 'stein' ? 50 : 33;
@@ -1393,7 +1441,7 @@ function berechneSummen() {
                 const bauindex = aktuellerBauindex;
                 const abschreibungProzent = material === 'stein' ? 2.0 : 3.0;
                 const grundwert = herstellungswertProQM * grundflaeche * bauindex;
-                const abschreibungsjahre = Math.max(0, new Date().getFullYear() - erstellungsjahr - 1);
+                const abschreibungsjahre = Math.max(0, BEWERTUNGSJAHR - erstellungsjahr - 1);
                 const gesamtabschreibung = Math.min(85, abschreibungsjahre * abschreibungProzent);
                 const abschreibungsbetrag = grundwert * gesamtabschreibung / 100;
                 const zeitwert = Math.max(grundwert - abschreibungsbetrag, grundwert * 0.15);
@@ -1428,7 +1476,7 @@ function berechneSummen() {
 
         function berechneRestwert(herstellungswert, baujahr, abschreibungProzent, minRestwertProzent) {
             if (herstellungswert <= 0) return 0;
-            const aktuellesJahr = new Date().getFullYear();
+            const aktuellesJahr = BEWERTUNGSJAHR;
             const alter = baujahr > 0 ? aktuellesJahr - baujahr : 0;
             let abschreibung = (alter * abschreibungProzent) / 100;
             if (abschreibung > 1.0) abschreibung = 1.0;
@@ -1445,13 +1493,13 @@ function berechneSummen() {
             stromWert = 80.0;
         } else if (variante === 'mit_beleg') {
             const belegWert = parseFloat(document.getElementById('strom_rechnung_betrag').value) || 0;
-            const rechnungsJahr = parseInt(document.getElementById('strom_rechnung_jahr').value) || new Date().getFullYear();
+            const rechnungsJahr = parseInt(document.getElementById('strom_rechnung_jahr').value) || BEWERTUNGSJAHR;
             const hw = Math.min(belegWert, RICHTWERTE.strom_betrag);
             stromWert = berechneRestwert(hw, rechnungsJahr, 3.0, 10.0);
         } else {
             // ohne_beleg
             const hw = 950.0;
-            const baujahr = laubeErstellungsjahr > 0 ? laubeErstellungsjahr : new Date().getFullYear();
+            const baujahr = laubeErstellungsjahr > 0 ? laubeErstellungsjahr : BEWERTUNGSJAHR;
             stromWert = berechneRestwert(hw, baujahr, laubeAbschreibung, 10.0);
         }
 

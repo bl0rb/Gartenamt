@@ -126,7 +126,7 @@ func TestEinstellungenLiefernPasswortNichtZurueck(t *testing.T) {
 func TestGeleerteAdresseVerschwindetVonRechnung(t *testing.T) {
 	e := newTestEnv(t)
 	seedAll(t, e)
-	form := url.Values{"nummer": {"12a"}, "groesse": {"300"}, "paechter_name": {"Neue Pächterin"}}
+	form := url.Values{"nummer": {"12a"}, "groesse": {"300"}, "paechter_name": {"Neue Pächterin"}, "paechter_aenderung": {"wechsel"}}
 	if rec := e.request(t, "/parzellen/1/edit", form, e.session); rec.Code != http.StatusSeeOther {
 		t.Fatalf("Speichern: %d", rec.Code)
 	}

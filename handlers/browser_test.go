@@ -90,14 +90,27 @@ func TestRechnungsvorschauMaskiertPaechterdaten(t *testing.T) {
 	e := newTestEnv(t)
 	seedAll(t, e)
 
+	// Die Vorschau zeigt den Pächter bei der Erfassung, deshalb nach jeder
+	// Änderung neu ablesen.
+	ablesen := func() {
+		t.Helper()
+		if _, err := models.DB.Exec(`DELETE FROM wasser`); err != nil {
+			t.Fatal(err)
+		}
+		if err := (&models.Wasser{ParzelleID: 1, Monat: 3, Jahr: 2026}).Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	for _, feld := range []string{"nummer", "paechter_name", "paechter_strasse", "paechter_hausnr", "paechter_ort"} {
 		t.Run(feld, func(t *testing.T) {
 			// Derselbe Weg wie in der Anwendung: Parzelle bearbeiten, Vorschau öffnen.
-			form := url.Values{"nummer": {"12a"}, "groesse": {"312.5"}, "paechter_name": {"Erika"}, "paechter_ort": {"Hamburg"}}
+			form := url.Values{"nummer": {"12a"}, "groesse": {"312.5"}, "paechter_name": {"Erika"}, "paechter_ort": {"Hamburg"}, "paechter_aenderung": {"wechsel"}}
 			form.Set(feld, xssPayload)
 			if rec := e.request(t, "/parzellen/1/edit", form, e.session); rec.Code != http.StatusSeeOther {
 				t.Fatalf("Speichern: Status %d", rec.Code)
 			}
+			ablesen()
 			assertEntschaerft(t, runBrowser(t, e, previewScript, e.session, "/abrechnung"))
 		})
 	}
@@ -106,7 +119,7 @@ func TestRechnungsvorschauMaskiertPaechterdaten(t *testing.T) {
 		if err := (&models.OrganizationSettings{Name: xssPayload}).Save(); err != nil {
 			t.Fatal(err)
 		}
-		e.request(t, "/parzellen/1/edit", url.Values{"nummer": {"12a"}, "groesse": {"312.5"}}, e.session)
+		e.request(t, "/parzellen/1/edit", url.Values{"nummer": {"12a"}, "groesse": {"312.5"}, "paechter_aenderung": {"wechsel"}}, e.session)
 		assertEntschaerft(t, runBrowser(t, e, previewScript, e.session, "/abrechnung"))
 	})
 
@@ -116,9 +129,10 @@ func TestRechnungsvorschauMaskiertPaechterdaten(t *testing.T) {
 		}
 		// Altbestand ohne Einzelfelder: die Vorschau fällt auf paechter_adress zurück.
 		if _, err := models.DB.Exec(`UPDATE parzellen SET paechter_strasse='', paechter_hausnr='', paechter_plz='',
-			paechter_ort='', paechter_adress=? WHERE id=1`, xssPayload); err != nil {
+			paechter_ort='', paechter_name='Erika', paechter_adress=? WHERE id=1`, xssPayload); err != nil {
 			t.Fatal(err)
 		}
+		ablesen()
 		assertEntschaerft(t, runBrowser(t, e, previewScript, e.session, "/abrechnung"))
 	})
 }

@@ -224,6 +224,7 @@ func main() {
 	r.HandleFunc("/parzellen/{parzelle_id}/invoice", middleware.RequirePermission("invoices.manage", handlers.InvoicePreviewHandler)).Methods("GET")
 	r.HandleFunc("/parzellen/{parzelle_id}/invoice/history", middleware.RequirePermission("invoices.manage", handlers.InvoiceHistoryHandler)).Methods("GET")
 	r.HandleFunc("/parzellen/{parzelle_id}/invoice/pdf", middleware.RequirePermission("invoices.manage", handlers.InvoicePDFDownloadHandler)).Methods("GET")
+	r.HandleFunc("/parzellen/{parzelle_id}/invoice/assign", middleware.RequirePermission("invoices.manage", handlers.AblesungZuordnenHandler)).Methods("POST")
 	r.HandleFunc("/parzellen/{parzelle_id}/email/send", middleware.RequirePermission("invoices.manage", handlers.SendParzelleEmailHandler)).Methods("POST")
 	// Eigentümer-Entscheidung 23.08.2026: Mailversand/-verlauf der Parzellen-
 	// Detailseite (Info/Verwarnung an Pächter) ist Vorstandsarbeit, nicht nur

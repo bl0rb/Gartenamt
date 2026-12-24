@@ -58,7 +58,8 @@ func pdfSeiten(t *testing.T, data []byte) []string {
 
 func rechnungsdaten() *InvoiceDocumentData {
 	return &InvoiceDocumentData{
-		Parzelle: &models.Parzelle{Nummer: "12a", PaechterName: "Jürgen Yıldırım", PaechterStrasse: "Am Weg", PaechterHausnr: "3", PaechterPLZ: "22301", PaechterOrt: "Hamburg"},
+		Parzelle: &models.Parzelle{Nummer: "12a", PaechterName: "Heutiger Pächter", PaechterStrasse: "Neuer Weg"},
+		Paechter: &models.PaechterStand{Name: "Jürgen Yıldırım", Adresse: "Am Weg 3, 22301 Hamburg"},
 		Org: &models.OrganizationSettings{Name: "KGV Abendruh e.V.", Strasse: "Gartenweg", Hausnummer: "7", PLZ: "22305", Ort: "Hamburg",
 			IBAN: "DE02 1203 0000 0000 2020 51", BIC: "BYLADEM1001", Kontoinhaber: "KGV Abendruh", Steuernummer: "17/123/45678", Registernummer: "VR 1234"},
 		Month: 3, Year: 2026, Type: "both",

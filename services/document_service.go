@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -23,9 +24,16 @@ type InvoiceDocumentData struct {
 	Type      string
 	Wasser    *models.Wasser
 	Strom     *models.Strom
+	Paechter  *models.PaechterStand // Pächter bei der Erfassung, nil = nicht erfasst
 	Generated time.Time
 }
 
+// ErrVerschiedenePaechter verhindert eine gemeinsame Rechnung über Ablesungen,
+// die nicht demselben Pächter gehören.
+var ErrVerschiedenePaechter = errors.New("Wasser und Strom dieses Zeitraums sind mit unterschiedlichen Pächterdaten erfasst. Bitte rufen Sie die beiden Rechnungen einzeln ab.")
+
+// LoadInvoiceDocumentData lädt die Ablesungen eines Zeitraums. Der Pächter
+// der Rechnung ist der zum Zeitpunkt der Erfassung, nicht der heutige.
 func LoadInvoiceDocumentData(parzelleID, month, year int, invoiceType string) (*InvoiceDocumentData, error) {
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
@@ -68,6 +76,21 @@ func LoadInvoiceDocumentData(parzelleID, month, year int, invoiceType string) (*
 			data.Strom = &copy
 			break
 		}
+	}
+
+	mitWasser := data.Wasser != nil && invoiceType != "strom"
+	mitStrom := data.Strom != nil && invoiceType != "wasser"
+	switch {
+	case mitWasser && mitStrom:
+		w, s := data.Wasser.Paechter, data.Strom.Paechter
+		if (w == nil) != (s == nil) || w != nil && (w.Name != s.Name || w.Adresse != s.Adresse) {
+			return nil, ErrVerschiedenePaechter
+		}
+		data.Paechter = w
+	case mitWasser:
+		data.Paechter = data.Wasser.Paechter
+	case mitStrom:
+		data.Paechter = data.Strom.Paechter
 	}
 
 	return data, nil
@@ -149,8 +172,10 @@ func GenerateInvoicePDF(data *InvoiceDocumentData) ([]byte, error) {
 	pdf.Ln(4)
 
 	zeile("Parzelle: ", data.Parzelle.Nummer)
-	zeile("Pächter: ", data.Parzelle.PaechterName)
-	zeile("Rechnungsadresse: ", formatParzelleAddress(data.Parzelle))
+	zeile("", data.Paechter.Zeile())
+	if data.Paechter != nil {
+		zeile("Rechnungsadresse: ", data.Paechter.Adresse)
+	}
 	pdf.Ln(6)
 
 	zusammenhalten(4 * 8)
@@ -225,7 +250,7 @@ func GenerateInspektionPDFBytes(id int) ([]byte, error) {
 	pdf.SetFont("Arial", "", 11)
 	pdf.Cell(190, 6, tr(fmt.Sprintf("Parzelle: %s", parzelle.Nummer)))
 	pdf.Ln(6)
-	pdf.Cell(190, 6, tr(fmt.Sprintf("Pächter: %s", parzelle.PaechterName)))
+	pdf.Cell(190, 6, tr(inspektion.Paechter.Zeile()))
 	pdf.Ln(6)
 	pdf.Cell(190, 6, tr(fmt.Sprintf("Datum: %s", inspektion.Datum.Format("02.01.2006"))))
 	pdf.Ln(10)
@@ -267,7 +292,7 @@ func GenerateWertermittlungPDFBytes(id int) ([]byte, error) {
 	pdf.SetFont("Arial", "", 11)
 	pdf.Cell(190, 6, tr(fmt.Sprintf("Parzelle: %s", parzelle.Nummer)))
 	pdf.Ln(6)
-	pdf.Cell(190, 6, tr(fmt.Sprintf("Pächter: %s", parzelle.PaechterName)))
+	pdf.Cell(190, 6, tr(wertermittlung.Paechter.Zeile()))
 	pdf.Ln(6)
 	pdf.Cell(190, 6, tr(fmt.Sprintf("Datum: %s", wertermittlung.Datum.Format("02.01.2006"))))
 	pdf.Ln(10)
@@ -282,6 +307,9 @@ func GenerateWertermittlungPDFBytes(id int) ([]byte, error) {
 	addLine("Ziergehölze", wertermittlung.ZierWert)
 	addLine("Gesamt", wertermittlung.GesamtWert)
 	pdf.Ln(4)
+	for _, hinweis := range wertermittlung.Details.Voraussetzungen {
+		pdf.MultiCell(190, 6, tr("Fehlende Voraussetzung - "+hinweis), "", "L", false)
+	}
 	for _, hinweis := range wertermittlung.Details.Hinweise {
 		pdf.MultiCell(190, 6, tr("Abweichung vom Richtwert - "+hinweis), "", "L", false)
 	}
@@ -293,13 +321,6 @@ func GenerateWertermittlungPDFBytes(id int) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
-}
-
-func formatParzelleAddress(parzelle *models.Parzelle) string {
-	if address := formatAddress(parzelle.PaechterStrasse, parzelle.PaechterHausnr, parzelle.PaechterPLZ, parzelle.PaechterOrt); address != "" {
-		return address
-	}
-	return parzelle.PaechterAdress
 }
 
 func formatAddress(strasse, hausnr, plz, ort string) string {

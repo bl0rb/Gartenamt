@@ -185,7 +185,7 @@ func TestParzellenformularPrueftPflichtfelder(t *testing.T) {
 			})
 		}
 	}
-	rec := e.request(t, "/parzellen/1/edit", url.Values{"nummer": {"12b"}, "groesse": {"250,5"}}, e.session)
+	rec := e.request(t, "/parzellen/1/edit", url.Values{"nummer": {"12b"}, "groesse": {"250,5"}, "paechter_name": {"Erika Muster"}}, e.session)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("gültige Eingabe: Status %d", rec.Code)
 	}

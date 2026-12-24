@@ -289,6 +289,7 @@
 <script>
 let currentDeleteWertermittlungId = null;
 let currentDeleteInspektionId = null;
+let currentDeleteInspektionAnzahl = 0; // angekündigte Wertermittlungen, der Server prüft sie
 
 // Wertermittlung löschen
 function confirmDeleteWertermittlung(id, parzelleNummer, wert) {
@@ -319,6 +320,7 @@ function executeWertermittlungLoesung() {
 // Inspektion löschen
 function confirmDeleteInspektion(id, parzelleNummer, wertermittlungen) {
     currentDeleteInspektionId = id;
+    currentDeleteInspektionAnzahl = wertermittlungen;
     document.getElementById('delete-inspektion-parzelle').textContent = parzelleNummer;
     document.getElementById('delete-inspektion-abhaengig').textContent = wertermittlungen > 0
         ? `${wertermittlungen} mit dieser Inspektion verknüpfte Wertermittlung(en) werden ebenfalls gelöscht!`
@@ -339,7 +341,13 @@ function executeInspektionLoesung() {
     confirmInput.name = 'bestaetigung';
     confirmInput.value = 'LOESCHEN';
     
+    const anzahlInput = document.createElement('input');
+    anzahlInput.type = 'hidden';
+    anzahlInput.name = 'wertermittlungen';
+    anzahlInput.value = currentDeleteInspektionAnzahl;
+
     form.appendChild(confirmInput);
+    form.appendChild(anzahlInput);
     document.body.appendChild(form);
     form.submit();
 }

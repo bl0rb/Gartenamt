@@ -3,6 +3,7 @@ package models
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -243,55 +244,11 @@ func GetAllWertermittlungen() ([]struct {
 
 // Lösch-Funktionen
 func GetInspektionByID(id int) (*Inspektion, error) {
-	query := `SELECT id, parzelle_id, datum, COALESCE(maengel, ''), auflagen_erfuellt, frist, COALESCE(weitere_auflagen, ''), keine_toiletten, erstellt_am
-              FROM inspektionen WHERE id = ?`
-	row := DB.QueryRow(query, id)
-
-	var i Inspektion
-	var maengelJSON string
-	var frist sql.NullTime
-
-	err := row.Scan(&i.ID, &i.ParzelleID, &i.Datum, &maengelJSON, &i.AuflagenErfuellt, &frist, &i.WeitereAuflagen, &i.KeineToiletten, &i.ErstelltAm)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := i.maengelLesen(maengelJSON); err != nil {
-		return nil, err
-	}
-	if frist.Valid {
-		i.Frist = &frist.Time
-	}
-
-	return &i, nil
+	return scanInspektion(DB.QueryRow(`SELECT `+inspektionColumns+` FROM inspektionen WHERE id = ?`, id).Scan)
 }
 
 func GetWertermittlungByID(id int) (*Wertermittlung, error) {
-	query := `SELECT id, parzelle_id, inspektion_id, datum, laube_wert, baulichkeiten_wert, 
-              gemuese_wert, obst_wert, zier_wert, gesamt_wert, COALESCE(details, ''), erstellt_am
-              FROM wertermittlungen WHERE id = ?`
-	row := DB.QueryRow(query, id)
-
-	var w Wertermittlung
-	var detailsJSON string
-	var inspektionID sql.NullInt64
-
-	err := row.Scan(&w.ID, &w.ParzelleID, &inspektionID, &w.Datum, &w.LaubeWert,
-		&w.BaulichkeitenWert, &w.GemuseWert, &w.ObstWert, &w.ZierWert, &w.GesamtWert,
-		&detailsJSON, &w.ErstelltAm)
-	if err != nil {
-		return nil, err
-	}
-
-	if inspektionID.Valid {
-		id := int(inspektionID.Int64)
-		w.InspektionID = &id
-	}
-	if err := w.detailsLesen(detailsJSON); err != nil {
-		return nil, err
-	}
-
-	return &w, nil
+	return scanWertermittlung(DB.QueryRow(`SELECT `+wertermittlungColumns+` FROM wertermittlungen WHERE id = ?`, id).Scan)
 }
 
 func GetWertermittlungenByInspektionID(inspektionID int) ([]Wertermittlung, error) {
@@ -390,9 +347,15 @@ func DeleteParzelle(id int) (GeloeschteDaten, error) {
 	return g, tx.Commit()
 }
 
+// ErrAbweichendeWertermittlungen verhindert, dass mit einer Inspektion mehr
+// gelöscht wird, als der Dialog angekündigt hat.
+var ErrAbweichendeWertermittlungen = errors.New("die Zahl der verknüpften Wertermittlungen hat sich geändert")
+
 // DeleteInspektion löscht eine Inspektion samt der mit ihr verknüpften
-// Wertermittlungen in einer Transaktion. sql.ErrNoRows, wenn es sie nicht gibt.
-func DeleteInspektion(id int) (GeloeschteDaten, error) {
+// Wertermittlungen in einer Transaktion. angekuendigt ist die Zahl der
+// Wertermittlungen, deren Löschung bestätigt wurde; weicht sie ab, bleibt alles
+// erhalten. sql.ErrNoRows, wenn es die Inspektion nicht gibt.
+func DeleteInspektion(id, angekuendigt int) (GeloeschteDaten, error) {
 	var g GeloeschteDaten
 	tx, err := DB.Begin()
 	if err != nil {
@@ -403,6 +366,9 @@ func DeleteInspektion(id int) (GeloeschteDaten, error) {
 	if err := deleteReturning(tx, &g.Wertermittlungen, &g.WertermittlungenWert,
 		"DELETE FROM wertermittlungen WHERE inspektion_id = ? RETURNING gesamt_wert", id); err != nil {
 		return g, err
+	}
+	if g.Wertermittlungen != angekuendigt {
+		return GeloeschteDaten{}, ErrAbweichendeWertermittlungen
 	}
 	if err := tx.QueryRow("DELETE FROM inspektionen WHERE id = ? RETURNING id", id).Scan(new(int)); err != nil {
 		return g, err

@@ -105,7 +105,15 @@ func AdminInspektionLoeschenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	geloescht, err := models.DeleteInspektion(id)
+	// Der Dialog nennt die Zahl der Wertermittlungen, die mitgelöscht werden.
+	// Fehlt die Angabe, gilt sie als 0.
+	angekuendigt, _ := strconv.Atoi(r.FormValue("wertermittlungen"))
+	geloescht, err := models.DeleteInspektion(id, angekuendigt)
+	if errors.Is(err, models.ErrAbweichendeWertermittlungen) {
+		RenderErrorPage(w, r, http.StatusConflict, "Nicht gelöscht",
+			fmt.Sprintf("Mit der Inspektion sind inzwischen %d Wertermittlungen verknüpft, bestätigt waren %d. Es wurde nichts gelöscht. Bitte laden Sie die Übersicht neu und bestätigen Sie noch einmal.", len(wertermittlungen), angekuendigt), "/protokolle")
+		return
+	}
 	if err != nil {
 		httpLoeschfehler(w, r, err, "Inspektion nicht gefunden")
 		return
