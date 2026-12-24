@@ -35,6 +35,16 @@ if [[ "$VERSION" != *-* ]]; then
         "$(sed -n 's/.*\${IMAGE_TAG:-\([^}]*\)}.*/\1/p' docker-compose.yml)" "$VERSION"
 fi
 
+# Die Notizen erscheinen als Text des GitHub-Releases. Vorabversionen verwenden
+# die der späteren Version.
+NOTES=".github/release-notes/${VERSION%%-*}.md"
+if [ -s "$NOTES" ]; then
+    echo "✅ Release-Notizen: $NOTES"
+else
+    echo "❌ Release-Notizen fehlen: $NOTES"
+    FAILED=1
+fi
+
 # Das Image muss mit derselben Go-Version gebaut werden, mit der die Tests
 # laufen. Hebt Dependabot das Builder-Image an, gehört go.mod mit angehoben.
 check "Dockerfile (Go-Version gegen go.mod)" \

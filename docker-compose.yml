@@ -1,7 +1,7 @@
 
 services:
   kleingarten:
-    image: gartenamt:${IMAGE_TAG:-1.3.0}
+    image: gartenamt:${IMAGE_TAG:-1.4.0}
     build:
       context: .
       dockerfile: Dockerfile
