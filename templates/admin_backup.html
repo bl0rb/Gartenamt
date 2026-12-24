@@ -24,6 +24,18 @@
         <div class="alert alert-danger" role="alert"><i class="fas fa-exclamation-triangle"></i> Aktion fehlgeschlagen: {{.Error}}</div>
         {{end}}
 
+        {{with .ImportReport}}
+        <div class="alert alert-warning" role="alert">
+            <strong><i class="fas fa-exclamation-triangle"></i> Import in Tabelle {{.Table}} mit Fehlern:</strong>
+            {{.ImportedRows}} von {{.TotalRows}} Zeilen wurden importiert.
+            {{.ErrorRows}} Zeilen sind fehlerhaft und wurden nicht übernommen:
+            <ul class="mb-0 mt-2" style="max-height: 20rem; overflow-y: auto;">
+                {{range .Errors}}<li>{{.}}</li>
+                {{end}}
+            </ul>
+        </div>
+        {{end}}
+
         <!-- CSV EXPORT Sektion -->
         <div class="row mb-4">
             <div class="col-md-6">
@@ -110,6 +122,8 @@
                     <div class="card-body">
                         <div class="alert alert-warning">
                             <strong>Achtung:</strong> Der Import überschreibt bestehende Daten mit derselben ID!
+                            Zeilen ohne ID legen einen neuen Datensatz an. Fehlerhafte Zeilen werden
+                            nicht übernommen und einzeln gemeldet.
                         </div>
 
                         <form method="POST" enctype="multipart/form-data" id="importForm">
@@ -282,8 +296,8 @@
                                 <ul>
                                     <li><strong>Trennzeichen:</strong> Semikolon (;)</li>
                                     <li><strong>Encoding:</strong> UTF-8 mit BOM</li>
-                                    <li><strong>Datumsformat:</strong> YYYY-MM-DD</li>
-                                    <li><strong>Dezimalzeichen:</strong> Punkt (.)</li>
+                                    <li><strong>Datumsformat:</strong> YYYY-MM-DD (Import auch TT.MM.JJJJ)</li>
+                                    <li><strong>Dezimalzeichen:</strong> Punkt (.), beim Import auch Komma</li>
                                 </ul>
                             </div>
                             <div class="col-md-6">
@@ -336,9 +350,10 @@ function downloadExample(table) {
     
     switch(table) {
         case 'parzellen':
-            content = 'ID;Nummer;Groesse;Verein;Paechter_Name;Kuendigung_Datum;Erstellt_Am\n';
-            content += '1;001;350.5;Kleingartenverein Muster;Max Mustermann;2024-12-31;2024-01-01 10:00:00\n';
-            content += '2;002;280.0;Kleingartenverein Muster;Maria Musterfrau;;2024-01-01 10:00:00';
+            // Ohne ID, damit das Beispiel keine vorhandenen Parzellen überschreibt.
+            content = 'ID;Nummer;Groesse;Verein;Paechter_Name;Email;Telefon;Notizen;Kuendigung_Datum;Erstellt_Am;Paechter_Strasse;Paechter_Hausnr;Paechter_PLZ;Paechter_Ort;Paechter_Adress\n';
+            content += ';001;350.5;Kleingartenverein Muster;Max Mustermann;max@example.org;040 123456;;2024-12-31;2024-01-01 10:00:00;Gartenweg;3;22111;Hamburg;\n';
+            content += ';002;280.0;Kleingartenverein Muster;Maria Musterfrau;;;;;2024-01-01 10:00:00;;;;;';
             filename = 'parzellen_beispiel.csv';
             break;
         case 'obstarten':

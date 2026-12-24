@@ -29,7 +29,7 @@ func (l *EmailLog) Save() error {
 }
 
 func GetEmailLogsByParzelleID(parzelleID int) ([]EmailLog, error) {
-	query := `SELECT id, parzelle_id, recipient, subject, message, attachment_types, status, error_message, created_by, created_at
+	query := `SELECT id, parzelle_id, recipient, subject, COALESCE(message, ''), COALESCE(attachment_types, ''), status, COALESCE(error_message, ''), COALESCE(created_by, ''), created_at
 		FROM email_logs
 		WHERE parzelle_id = ?
 		ORDER BY created_at DESC`

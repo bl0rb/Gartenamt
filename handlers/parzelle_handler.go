@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"database/sql"
 	"errors"
 	"html/template"
+	"log"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -54,6 +56,39 @@ func RenderErrorPage(w http.ResponseWriter, r *http.Request, status int, title, 
 		"Message":  message,
 		"BackURL":  backURL,
 	}))
+}
+
+// lesefehler unterscheidet "nicht vorhanden" (sql.ErrNoRows, kein Fehler) von
+// einem echten Datenbank- oder Datenfehler. Nur Ersteres darf in der
+// Oberfläche als leerer Stand erscheinen.
+func lesefehler(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+// renderLadefehler zeigt die Fehlerseite für einen nicht ladbaren Datensatz:
+// 404 mit der übergebenen Meldung nur, wenn es ihn wirklich nicht gibt, sonst
+// 500 samt Logeintrag.
+func renderLadefehler(w http.ResponseWriter, r *http.Request, err error, nichtGefunden string) {
+	if lesefehler(err) == nil {
+		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", nichtGefunden, parzellenBasePath(r))
+		return
+	}
+	log.Printf("ERROR: %s: %v", r.URL.Path, err)
+	RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Die Daten konnten nicht geladen werden.", parzellenBasePath(r))
+}
+
+// httpLadefehler ist das Gegenstück zu renderLadefehler für Endpunkte, die
+// keine HTML-Seite ausliefern.
+func httpLadefehler(w http.ResponseWriter, r *http.Request, err error, nichtGefunden string) {
+	if lesefehler(err) == nil {
+		http.Error(w, nichtGefunden, http.StatusNotFound)
+		return
+	}
+	log.Printf("ERROR: %s: %v", r.URL.Path, err)
+	http.Error(w, "Die Daten konnten nicht geladen werden", http.StatusInternalServerError)
 }
 
 // isUniqueConstraintViolation erkennt eine SQLite-UNIQUE-Verletzung (z.B.
@@ -155,7 +190,10 @@ func getConfiguredVerein() (string, error) {
 }
 
 func renderParzelleForm(w http.ResponseWriter, r *http.Request, title string, parzelle models.Parzelle, isEdit bool, errMsg string) {
-	organizationName, _ := getConfiguredVerein()
+	organizationName, err := getConfiguredVerein()
+	if err != nil {
+		log.Printf("ERROR: Vereinsname konnte nicht geladen werden: %v", err)
+	}
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/parzelle_neu.html"))
 	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
 		"Title":             title,
@@ -263,7 +301,7 @@ func ParzelleEditHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(id)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 
@@ -300,18 +338,29 @@ func ParzelleDetailHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(id)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 
 	// Aktuelle Inspektion und Wertermittlung laden
-	inspektion, _ := models.GetInspektionByParzelleID(id)
-	wertermittlung, _ := models.GetWertermittlungByParzelleID(id)
+	inspektion, err := models.GetInspektionByParzelleID(id)
+	if lesefehler(err) != nil {
+		renderLadefehler(w, r, err, "")
+		return
+	}
+	wertermittlung, err := models.GetWertermittlungByParzelleID(id)
+	if lesefehler(err) != nil {
+		renderLadefehler(w, r, err, "")
+		return
+	}
 	// Für die Prozess-Checkliste der Akte: erledigt, sobald mindestens ein
 	// Wasser- oder Stromeintrag existiert (siehe models/parzelle_lifecycle.go).
 	// Ein Fehler hier (z.B. eine leere Historie) darf die Akte nicht
-	// verhindern - dann bleibt der Punkt einfach offen.
-	hatRechnungshistorie, _ := models.HatRechnungshistorie(id)
+	// verhindern - dann bleibt der Punkt einfach offen, der Fehler steht im Log.
+	hatRechnungshistorie, err := models.HatRechnungshistorie(id)
+	if err != nil {
+		log.Printf("ERROR: Rechnungshistorie der Parzelle %d: %v", id, err)
+	}
 
 	// Für die "Zählerstände"-Karte der Akte (Eigentümer-Entscheidung
 	// 26.08.2026, Punkt 5: Kopf -> Pächter -> Zählerstände -> Prozess): nur
@@ -319,8 +368,14 @@ func ParzelleDetailHandler(w http.ResponseWriter, r *http.Request) {
 	// /abrechnung. Ein Fehler (z.B. noch keine Ablesung vorhanden,
 	// sql.ErrNoRows) darf die Akte nicht verhindern - die Karte zeigt dann
 	// "keine Ablesung erfasst".
-	letzteWasser, _ := models.GetLetzteWasserablesung(id)
-	letzterStrom, _ := models.GetLetzteStromablesung(id)
+	letzteWasser, err := models.GetLetzteWasserablesung(id)
+	if lesefehler(err) != nil {
+		log.Printf("ERROR: Letzte Wasserablesung der Parzelle %d: %v", id, err)
+	}
+	letzterStrom, err := models.GetLetzteStromablesung(id)
+	if lesefehler(err) != nil {
+		log.Printf("ERROR: Letzte Stromablesung der Parzelle %d: %v", id, err)
+	}
 
 	// Template-Funktionen definieren (für parzelle_detail.html)
 	funcMap := template.FuncMap{

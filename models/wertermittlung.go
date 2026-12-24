@@ -3,6 +3,9 @@ package models
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
 	"math"
 	"time"
 )
@@ -414,9 +417,22 @@ func (w *Wertermittlung) BerechneGesamtwert() {
 	w.GesamtWert = w.LaubeWert + w.BaulichkeitenWert + w.GemuseWert + w.ObstWert + w.ZierWert
 }
 
+var errUngueltigeZahl = errors.New("die Eingaben enthalten eine ungültige oder zu große Zahl")
+
 func (w *Wertermittlung) Save() error {
 	w.BerechneGesamtwert()
-	detailsJSON, _ := json.Marshal(w.Details)
+
+	// Überlaufende Eingaben (z.B. "1e999") ergeben Inf bzw. NaN. Solche Werte
+	// machen Protokoll und Summen unbrauchbar und lassen sich nicht als
+	// Details ablegen. Ist ein Teilwert nicht endlich, ist es auch die Summe.
+	if math.IsInf(w.GesamtWert, 0) || math.IsNaN(w.GesamtWert) {
+		return errUngueltigeZahl
+	}
+	detailsJSON, err := json.Marshal(w.Details)
+	if err != nil {
+		log.Printf("ERROR: Wertermittlung der Parzelle %d: %v", w.ParzelleID, err)
+		return errUngueltigeZahl
+	}
 
 	if w.ID == 0 {
 		query := `INSERT INTO wertermittlungen (parzelle_id, inspektion_id, datum, laube_wert, 
@@ -439,9 +455,21 @@ func (w *Wertermittlung) Save() error {
 	return nil
 }
 
+// detailsLesen liest die gespeicherten Einzelangaben ein. Ein leeres Feld
+// steht für "keine Einzelangaben", alles andere Unlesbare ist ein Fehler.
+func (w *Wertermittlung) detailsLesen(detailsJSON string) error {
+	if detailsJSON == "" {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(detailsJSON), &w.Details); err != nil {
+		return fmt.Errorf("einzelangaben der Wertermittlung %d sind unlesbar: %w", w.ID, err)
+	}
+	return nil
+}
+
 func GetWertermittlungByParzelleID(parzelleID int) (*Wertermittlung, error) {
 	query := `SELECT id, parzelle_id, inspektion_id, datum, laube_wert, baulichkeiten_wert, 
-              gemuese_wert, obst_wert, zier_wert, gesamt_wert, details, erstellt_am 
+              gemuese_wert, obst_wert, zier_wert, gesamt_wert, COALESCE(details, ''), erstellt_am
               FROM wertermittlungen WHERE parzelle_id=? ORDER BY datum DESC LIMIT 1`
 	row := DB.QueryRow(query, parzelleID)
 
@@ -460,7 +488,9 @@ func GetWertermittlungByParzelleID(parzelleID int) (*Wertermittlung, error) {
 		id := int(inspektionID.Int64)
 		w.InspektionID = &id
 	}
-	json.Unmarshal([]byte(detailsJSON), &w.Details)
+	if err := w.detailsLesen(detailsJSON); err != nil {
+		return nil, err
+	}
 
 	return &w, nil
 }

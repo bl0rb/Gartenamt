@@ -61,9 +61,31 @@ func (p *Parzelle) Save() error {
 	return nil
 }
 
+// parzelleColumns liest die nullbaren Textspalten als leeren Text: Altbestände
+// und extern veränderte Datenbanken können dort NULL enthalten.
+const parzelleColumns = `id, nummer, groesse, verein, COALESCE(paechter_name, ''), COALESCE(email, ''), COALESCE(telefon, ''),
+	COALESCE(paechter_strasse, ''), COALESCE(paechter_hausnr, ''), COALESCE(paechter_plz, ''), COALESCE(paechter_ort, ''),
+	COALESCE(paechter_adress, ''), COALESCE(notizen, ''), kuendigung_datum, erstellt_am`
+
+// scanParzelle liest eine mit parzelleColumns abgefragte Zeile. Fehlt das
+// Anlagedatum, bleibt ErstelltAm der Nullwert von time.Time.
+func scanParzelle(scan func(dest ...interface{}) error) (*Parzelle, error) {
+	var p Parzelle
+	var kuendigungDatum, erstelltAm sql.NullTime
+	err := scan(&p.ID, &p.Nummer, &p.Groesse, &p.Verein, &p.PaechterName,
+		&p.Email, &p.Telefon, &p.PaechterStrasse, &p.PaechterHausnr, &p.PaechterPLZ, &p.PaechterOrt, &p.PaechterAdress, &p.Notizen, &kuendigungDatum, &erstelltAm)
+	if err != nil {
+		return nil, err
+	}
+	if kuendigungDatum.Valid {
+		p.KuendigungDatum = &kuendigungDatum.Time
+	}
+	p.ErstelltAm = erstelltAm.Time
+	return &p, nil
+}
+
 func GetAllParzellen() ([]Parzelle, error) {
-	query := `SELECT id, nummer, groesse, verein, paechter_name, email, telefon, paechter_strasse, paechter_hausnr, paechter_plz, paechter_ort, paechter_adress, notizen, kuendigung_datum, erstellt_am FROM parzellen ORDER BY nummer`
-	rows, err := DB.Query(query)
+	rows, err := DB.Query(`SELECT ` + parzelleColumns + ` FROM parzellen ORDER BY nummer`)
 	if err != nil {
 		return nil, err
 	}
@@ -71,34 +93,15 @@ func GetAllParzellen() ([]Parzelle, error) {
 
 	var parzellen []Parzelle
 	for rows.Next() {
-		var p Parzelle
-		var kuendigungDatum sql.NullTime
-		err := rows.Scan(&p.ID, &p.Nummer, &p.Groesse, &p.Verein, &p.PaechterName,
-			&p.Email, &p.Telefon, &p.PaechterStrasse, &p.PaechterHausnr, &p.PaechterPLZ, &p.PaechterOrt, &p.PaechterAdress, &p.Notizen, &kuendigungDatum, &p.ErstelltAm)
+		p, err := scanParzelle(rows.Scan)
 		if err != nil {
 			return nil, err
 		}
-		if kuendigungDatum.Valid {
-			p.KuendigungDatum = &kuendigungDatum.Time
-		}
-		parzellen = append(parzellen, p)
+		parzellen = append(parzellen, *p)
 	}
-	return parzellen, nil
+	return parzellen, rows.Err()
 }
 
 func GetParzelleByID(id int) (*Parzelle, error) {
-	query := `SELECT id, nummer, groesse, verein, paechter_name, email, telefon, paechter_strasse, paechter_hausnr, paechter_plz, paechter_ort, paechter_adress, notizen, kuendigung_datum, erstellt_am FROM parzellen WHERE id=?`
-	row := DB.QueryRow(query, id)
-
-	var p Parzelle
-	var kuendigungDatum sql.NullTime
-	err := row.Scan(&p.ID, &p.Nummer, &p.Groesse, &p.Verein, &p.PaechterName,
-		&p.Email, &p.Telefon, &p.PaechterStrasse, &p.PaechterHausnr, &p.PaechterPLZ, &p.PaechterOrt, &p.PaechterAdress, &p.Notizen, &kuendigungDatum, &p.ErstelltAm)
-	if err != nil {
-		return nil, err
-	}
-	if kuendigungDatum.Valid {
-		p.KuendigungDatum = &kuendigungDatum.Time
-	}
-	return &p, nil
+	return scanParzelle(DB.QueryRow(`SELECT `+parzelleColumns+` FROM parzellen WHERE id=?`, id).Scan)
 }

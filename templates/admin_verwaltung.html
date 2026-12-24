@@ -491,10 +491,20 @@
         setTimeout(() => msgEl.innerHTML = '', 5000);
     }
 
+    // Erst nach erfolgreichem Laden darf gespeichert werden - ein leer
+    // gebliebenes Formular würde sonst die vorhandenen Angaben überschreiben.
+    let settingsLoaded = false;
+
     window.addEventListener('load', () => {
         fetch('/admin/organization-settings')
-            .then(r => r.json())
+            .then(r => {
+                if (!r.ok) {
+                    throw new Error(`Server meldet Status ${r.status}`);
+                }
+                return r.json();
+            })
             .then(org => {
+                settingsLoaded = true;
                 if (!org || !org.id) {
                     return;
                 }
@@ -553,6 +563,11 @@
     document.getElementById('organizationForm').addEventListener('submit', (e) => {
         e.preventDefault();
 
+        if (!settingsLoaded) {
+            showMessage('Die gespeicherten Einstellungen sind nicht geladen. Bitte die Seite neu laden, bevor Sie speichern.', 'error');
+            return;
+        }
+
         const org = {
             name: document.getElementById('name').value,
             strasse: document.getElementById('strasse').value,
@@ -587,7 +602,12 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(org)
         })
-        .then(r => r.json())
+        .then(r => {
+            if (!r.ok) {
+                throw new Error(`Server meldet Status ${r.status}`);
+            }
+            return r.json();
+        })
         .then(() => {
             showMessage('Organisationsdaten gespeichert', 'success');
             document.getElementById('smtp_password').value = '';

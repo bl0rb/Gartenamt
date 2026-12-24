@@ -52,7 +52,7 @@ type SystemInfo struct {
 // Erweiterte Parzellen-Funktionen
 func GetAllParzellenMitStatistiken() ([]ParzelleStatistik, error) {
 	query := `
-		SELECT p.id, p.nummer, p.groesse, p.verein, p.paechter_name, p.kuendigung_datum, p.erstellt_am,
+		SELECT p.id, p.nummer, p.groesse, p.verein, COALESCE(p.paechter_name, ''), p.kuendigung_datum, p.erstellt_am,
 		       COUNT(DISTINCT i.id) as inspektionen_count,
 		       COUNT(DISTINCT w.id) as wertermittlungen_count,
 		       MAX(COALESCE(w.datum, i.datum)) as letzte_aktivitaet,
@@ -73,11 +73,11 @@ func GetAllParzellenMitStatistiken() ([]ParzelleStatistik, error) {
 	for rows.Next() {
 		var ps ParzelleStatistik
 		var p Parzelle
-		var kuendigungDatum sql.NullTime
+		var kuendigungDatum, erstelltAm sql.NullTime
 		var letzteAktivitaetStr sql.NullString // GEÄNDERT: als NullString scannen
 
 		err := rows.Scan(&p.ID, &p.Nummer, &p.Groesse, &p.Verein, &p.PaechterName,
-			&kuendigungDatum, &p.ErstelltAm, &ps.AnzahlInspektionen,
+			&kuendigungDatum, &erstelltAm, &ps.AnzahlInspektionen,
 			&ps.AnzahlWertermittlungen, &letzteAktivitaetStr, &ps.GesamtWert)
 		if err != nil {
 			return nil, err
@@ -86,6 +86,7 @@ func GetAllParzellenMitStatistiken() ([]ParzelleStatistik, error) {
 		if kuendigungDatum.Valid {
 			p.KuendigungDatum = &kuendigungDatum.Time
 		}
+		p.ErstelltAm = erstelltAm.Time
 
 		// GEÄNDERT: String zu time.Time parsen
 		if letzteAktivitaetStr.Valid && letzteAktivitaetStr.String != "" {
@@ -108,7 +109,7 @@ func GetAllParzellenMitStatistiken() ([]ParzelleStatistik, error) {
 		ps.Parzelle = &p
 		parzellen = append(parzellen, ps)
 	}
-	return parzellen, nil
+	return parzellen, rows.Err()
 }
 
 // Inspektionen-Funktionen erweitern
@@ -117,7 +118,7 @@ func GetAllInspektionen() ([]struct {
 	ParzelleNummer string      `json:"parzelle_nummer"`
 }, error) {
 	query := `
-		SELECT i.id, i.parzelle_id, i.datum, i.maengel, i.auflagen_erfuellt, i.frist, i.erstellt_am,
+		SELECT i.id, i.parzelle_id, i.datum, COALESCE(i.maengel, ''), i.auflagen_erfuellt, i.frist, i.erstellt_am,
 		       p.nummer as parzelle_nummer
 		FROM inspektionen i
 		JOIN parzellen p ON i.parzelle_id = p.id
@@ -146,7 +147,11 @@ func GetAllInspektionen() ([]struct {
 			return nil, err
 		}
 
-		json.Unmarshal([]byte(maengelJSON), &i.Maengel)
+		if err := i.maengelLesen(maengelJSON); err != nil {
+			// Die Übersicht bleibt benutzbar, ein defektes Protokoll darf
+			// nicht alle anderen verdecken.
+			log.Printf("ERROR: %v", err)
+		}
 		if frist.Valid {
 			i.Frist = &frist.Time
 		}
@@ -159,7 +164,7 @@ func GetAllInspektionen() ([]struct {
 			ParzelleNummer: parzelleNummer,
 		})
 	}
-	return inspektionen, nil
+	return inspektionen, rows.Err()
 }
 
 // Wertermittlungen-Funktionen erweitern
@@ -169,7 +174,7 @@ func GetAllWertermittlungen() ([]struct {
 }, error) {
 	query := `
 		SELECT w.id, w.parzelle_id, w.inspektion_id, w.datum, w.laube_wert, w.baulichkeiten_wert,
-		       w.gemuese_wert, w.obst_wert, w.zier_wert, w.gesamt_wert, w.details, w.erstellt_am,
+		       w.gemuese_wert, w.obst_wert, w.zier_wert, w.gesamt_wert, COALESCE(w.details, ''), w.erstellt_am,
 		       p.nummer as parzelle_nummer
 		FROM wertermittlungen w
 		JOIN parzellen p ON w.parzelle_id = p.id
@@ -203,7 +208,10 @@ func GetAllWertermittlungen() ([]struct {
 			id := int(inspektionID.Int64)
 			w.InspektionID = &id
 		}
-		json.Unmarshal([]byte(detailsJSON), &w.Details)
+		if err := w.detailsLesen(detailsJSON); err != nil {
+			// siehe GetAllInspektionen
+			log.Printf("ERROR: %v", err)
+		}
 
 		wertermittlungen = append(wertermittlungen, struct {
 			Wertermittlung *Wertermittlung `json:"wertermittlung"`
@@ -213,12 +221,12 @@ func GetAllWertermittlungen() ([]struct {
 			ParzelleNummer: parzelleNummer,
 		})
 	}
-	return wertermittlungen, nil
+	return wertermittlungen, rows.Err()
 }
 
 // Lösch-Funktionen
 func GetInspektionByID(id int) (*Inspektion, error) {
-	query := `SELECT id, parzelle_id, datum, maengel, auflagen_erfuellt, frist, erstellt_am 
+	query := `SELECT id, parzelle_id, datum, COALESCE(maengel, ''), auflagen_erfuellt, frist, erstellt_am
               FROM inspektionen WHERE id = ?`
 	row := DB.QueryRow(query, id)
 
@@ -231,7 +239,9 @@ func GetInspektionByID(id int) (*Inspektion, error) {
 		return nil, err
 	}
 
-	json.Unmarshal([]byte(maengelJSON), &i.Maengel)
+	if err := i.maengelLesen(maengelJSON); err != nil {
+		return nil, err
+	}
 	if frist.Valid {
 		i.Frist = &frist.Time
 	}
@@ -241,7 +251,7 @@ func GetInspektionByID(id int) (*Inspektion, error) {
 
 func GetWertermittlungByID(id int) (*Wertermittlung, error) {
 	query := `SELECT id, parzelle_id, inspektion_id, datum, laube_wert, baulichkeiten_wert, 
-              gemuese_wert, obst_wert, zier_wert, gesamt_wert, details, erstellt_am 
+              gemuese_wert, obst_wert, zier_wert, gesamt_wert, COALESCE(details, ''), erstellt_am
               FROM wertermittlungen WHERE id = ?`
 	row := DB.QueryRow(query, id)
 
@@ -260,14 +270,16 @@ func GetWertermittlungByID(id int) (*Wertermittlung, error) {
 		id := int(inspektionID.Int64)
 		w.InspektionID = &id
 	}
-	json.Unmarshal([]byte(detailsJSON), &w.Details)
+	if err := w.detailsLesen(detailsJSON); err != nil {
+		return nil, err
+	}
 
 	return &w, nil
 }
 
 func GetWertermittlungenByInspektionID(inspektionID int) ([]Wertermittlung, error) {
 	query := `SELECT id, parzelle_id, inspektion_id, datum, laube_wert, baulichkeiten_wert, 
-              gemuese_wert, obst_wert, zier_wert, gesamt_wert, details, erstellt_am 
+              gemuese_wert, obst_wert, zier_wert, gesamt_wert, COALESCE(details, ''), erstellt_am
               FROM wertermittlungen WHERE inspektion_id = ?`
 	rows, err := DB.Query(query, inspektionID)
 	if err != nil {
@@ -292,10 +304,12 @@ func GetWertermittlungenByInspektionID(inspektionID int) ([]Wertermittlung, erro
 			id := int(inspektionIDNull.Int64)
 			w.InspektionID = &id
 		}
-		json.Unmarshal([]byte(detailsJSON), &w.Details)
+		if err := w.detailsLesen(detailsJSON); err != nil {
+			return nil, err
+		}
 		wertermittlungen = append(wertermittlungen, w)
 	}
-	return wertermittlungen, nil
+	return wertermittlungen, rows.Err()
 }
 
 func DeleteInspektion(id int) error {
@@ -358,7 +372,7 @@ func GetAuditLogs(limit int) ([]AuditLog, error) {
 
 		auditLogs = append(auditLogs, a)
 	}
-	return auditLogs, nil
+	return auditLogs, rows.Err()
 }
 
 // Backup-Funktionen
@@ -373,7 +387,7 @@ func CreateDatabaseBackup() (string, error) {
 }
 
 // System-Informations-Funktionen
-func GetSystemInfo() SystemInfo {
+func GetSystemInfo() (SystemInfo, error) {
 	var info SystemInfo
 	info.SystemStart = appStartedAt
 
@@ -383,11 +397,20 @@ func GetSystemInfo() SystemInfo {
 	}
 
 	// Anzahl Einträge zählen
-	DB.QueryRow("SELECT COUNT(*) FROM parzellen").Scan(&info.AnzahlParzellen)
-	DB.QueryRow("SELECT COUNT(*) FROM inspektionen").Scan(&info.AnzahlInspektionen)
-	DB.QueryRow("SELECT COUNT(*) FROM wertermittlungen").Scan(&info.AnzahlWertermittlungen)
-	DB.QueryRow("SELECT COUNT(*) FROM obstarten WHERE aktiv = TRUE").Scan(&info.AnzahlObstarten)
-	DB.QueryRow("SELECT COUNT(*) FROM zieranpflanzungen WHERE aktiv = TRUE").Scan(&info.AnzahlZieranpflanzungen)
+	for _, zaehler := range []struct {
+		query string
+		ziel  *int
+	}{
+		{"SELECT COUNT(*) FROM parzellen", &info.AnzahlParzellen},
+		{"SELECT COUNT(*) FROM inspektionen", &info.AnzahlInspektionen},
+		{"SELECT COUNT(*) FROM wertermittlungen", &info.AnzahlWertermittlungen},
+		{"SELECT COUNT(*) FROM obstarten WHERE aktiv = TRUE", &info.AnzahlObstarten},
+		{"SELECT COUNT(*) FROM zieranpflanzungen WHERE aktiv = TRUE", &info.AnzahlZieranpflanzungen},
+	} {
+		if err := DB.QueryRow(zaehler.query).Scan(zaehler.ziel); err != nil {
+			return SystemInfo{}, err
+		}
+	}
 
 	// Letztes Backup prüfen
 	files := []string{}
@@ -415,5 +438,5 @@ func GetSystemInfo() SystemInfo {
 		}
 	}
 
-	return info
+	return info, nil
 }

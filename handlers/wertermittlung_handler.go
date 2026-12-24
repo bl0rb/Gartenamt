@@ -43,7 +43,7 @@ func WertermittlungHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 
@@ -68,7 +68,12 @@ func handleWertermittlungPostMitService(w http.ResponseWriter, r *http.Request, 
 		ParzelleID: parzelleID,
 		Datum:      time.Now(),
 	}
-	if existing, err := models.GetWertermittlungByParzelleID(parzelleID); err == nil && existing != nil {
+	existing, err := models.GetWertermittlungByParzelleID(parzelleID)
+	if lesefehler(err) != nil {
+		// Ohne die vorhandene ID entstünde sonst ein zweiter Datensatz.
+		return fmt.Errorf("die vorhandene Wertermittlung ist nicht lesbar: %w", err)
+	}
+	if existing != nil {
 		wertermittlung.ID = existing.ID
 	}
 
@@ -384,7 +389,11 @@ func wertermittlungFuncMap() template.FuncMap {
 
 func handleWertermittlungGet(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle) {
 	// Bestehende Wertermittlung laden falls vorhanden
-	wertermittlung, _ := models.GetWertermittlungByParzelleID(parzelle.ID)
+	wertermittlung, err := models.GetWertermittlungByParzelleID(parzelle.ID)
+	if lesefehler(err) != nil {
+		renderLadefehler(w, r, err, "")
+		return
+	}
 
 	// Template laden und ausführen
 	tmpl, err := LoadTemplateWithFuncs(wertermittlungFuncMap(), "templates/layout.html", "templates/wertermittlung.html")
@@ -607,7 +616,8 @@ func berechneStromRestwert(herstellungswert float64, baujahr int, abschreibungPr
 	return restwert
 }
 
-// Hilfsfunktion
+// parseFloatSafe liest unlesbare Eingaben als 0. Ein Überlauf bleibt als ±Inf
+// erhalten, damit Wertermittlung.Save ihn ablehnt statt still 0 zu speichern.
 func parseFloatSafe(s string) float64 {
 	if s == "" {
 		return 0
@@ -637,13 +647,13 @@ func ProtokollHandler(w http.ResponseWriter, r *http.Request) {
 func generateWertermittlungPDF(w http.ResponseWriter, r *http.Request, id int) {
 	wertermittlung, err := models.GetWertermittlungByID(id)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Wertermittlung wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Wertermittlung wurde nicht gefunden.")
 		return
 	}
 
 	parzelle, err := models.GetParzelleByID(wertermittlung.ParzelleID)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 

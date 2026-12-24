@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	htmltemplate "html/template"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -177,6 +178,10 @@ func sendParzelleMail(parzelleID, month, year int, subject, message string, atta
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
 		result.Error = "Parzelle nicht gefunden"
+		if lesefehler(err) != nil {
+			result.Error = "Parzelle konnte nicht geladen werden"
+			log.Printf("ERROR: Parzelle %d: %v", parzelleID, err)
+		}
 		return result
 	}
 	result.Recipient = parzelle.Email
@@ -234,6 +239,10 @@ func sendParzelleInfoMail(parzelleID int, subject, message, createdBy string) pa
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
 		result.Error = "Parzelle nicht gefunden"
+		if lesefehler(err) != nil {
+			result.Error = "Parzelle konnte nicht geladen werden"
+			log.Printf("ERROR: Parzelle %d: %v", parzelleID, err)
+		}
 		return result
 	}
 	result.Recipient = parzelle.Email
@@ -322,6 +331,9 @@ func buildAttachments(parzelleID, month, year int, subject, message string, atta
 			labels = append(labels, "Stromrechnung")
 		case "inspektion":
 			inspektion, err := models.GetInspektionByParzelleID(parzelleID)
+			if lesefehler(err) != nil {
+				return nil, nil, err
+			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("kein Inspektionsprotokoll vorhanden")
 			}
@@ -333,6 +345,9 @@ func buildAttachments(parzelleID, month, year int, subject, message string, atta
 			labels = append(labels, "Inspektion")
 		case "wertermittlung":
 			wertermittlung, err := models.GetWertermittlungByParzelleID(parzelleID)
+			if lesefehler(err) != nil {
+				return nil, nil, err
+			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("kein Wertermittlungsprotokoll vorhanden")
 			}

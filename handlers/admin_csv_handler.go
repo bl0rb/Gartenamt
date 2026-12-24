@@ -24,6 +24,13 @@ func AdminBackupHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// GET - Backup/CSV Interface anzeigen
+	renderBackupPage(w, r, nil)
+}
+
+// renderBackupPage zeigt die Backup-/CSV-Seite. importReport ist nur nach einem
+// Import mit fehlerhaften Zeilen gesetzt: deren Meldungen können lang sein und
+// Pächterdaten enthalten, sie gehören deshalb nicht in eine Redirect-URL.
+func renderBackupPage(w http.ResponseWriter, r *http.Request, importReport *services.CSVImportReport) {
 	csvService := services.NewCSVService()
 
 	// Bestehende Export-/Backup-Dateien auflisten. Glob liefert Pfade inkl.
@@ -35,15 +42,16 @@ func AdminBackupHandler(w http.ResponseWriter, r *http.Request) {
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_backup.html"))
 	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
-		"Title":       "Backup & CSV Export/Import",
-		"ExportFiles": exportFiles,
-		"BackupFiles": backupFiles,
-		"CSVService":  csvService,
-		"Success":     r.URL.Query().Get("success"),
-		"Error":       r.URL.Query().Get("error"),
-		"Table":       r.URL.Query().Get("table"),
-		"ImportInfo":  r.URL.Query().Get("import_info"),
-		"VerifyInfo":  r.URL.Query().Get("verify_info"),
+		"Title":        "Backup & CSV Export/Import",
+		"ExportFiles":  exportFiles,
+		"BackupFiles":  backupFiles,
+		"CSVService":   csvService,
+		"Success":      r.URL.Query().Get("success"),
+		"Error":        r.URL.Query().Get("error"),
+		"Table":        r.URL.Query().Get("table"),
+		"ImportInfo":   r.URL.Query().Get("import_info"),
+		"VerifyInfo":   r.URL.Query().Get("verify_info"),
+		"ImportReport": importReport,
 	}))
 }
 
@@ -181,12 +189,15 @@ func handleCSVImport(w http.ResponseWriter, r *http.Request) {
 
 	healthReport, healthErr := csvService.VerifyCSVHealth()
 	healthNote := ""
-	if healthErr == nil && healthReport != nil {
+	if healthErr != nil {
+		log.Printf("ERROR: Prüfung nach dem CSV-Import fehlgeschlagen: %v", healthErr)
+		healthNote = "Prüfung fehlgeschlagen"
+	} else {
 		healthNote = healthReport.ForeignKeyMsg
 	}
 
 	writeAudit(r, "CSV_IMPORT_"+tableName,
-		fmt.Sprintf("CSV-Import für %s aus Datei %s erfolgreich (%d importiert, %d Fehler)", tableName, fileHeader.Filename, report.ImportedRows, report.ErrorRows),
+		fmt.Sprintf("CSV-Import für %s aus Datei %s (%d importiert, %d fehlerhaft)", tableName, fileHeader.Filename, report.ImportedRows, report.ErrorRows),
 		map[string]interface{}{
 			"dateiname":  fileHeader.Filename,
 			"dateigröße": fileHeader.Size,
@@ -195,8 +206,13 @@ func handleCSVImport(w http.ResponseWriter, r *http.Request) {
 			"health":     healthNote,
 		}, nil)
 
+	if report.ErrorRows > 0 {
+		renderBackupPage(w, r, report)
+		return
+	}
+
 	// Erfolgs-Redirect
-	info := fmt.Sprintf("%d importiert, %d Fehler, %d uebersprungen", report.ImportedRows, report.ErrorRows, report.SkippedRows)
+	info := fmt.Sprintf("%d importiert", report.ImportedRows)
 	http.Redirect(w, r, "/admin/backup?success=import&table="+url.QueryEscape(tableName)+"&import_info="+url.QueryEscape(info), http.StatusSeeOther)
 }
 

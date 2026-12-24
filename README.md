@@ -28,7 +28,7 @@ Verwaltungssoftware für Kleingartenvereine: Parzellen, Pächter, Inspektionen, 
 - **Abrechnung** — Wasser-/Stromzählerstände, Rechnungserstellung als PDF, Sammelexport
 - **E-Mail-Versand** — Rechnungen und Infos direkt an Pächter senden (SMTP)
 - **Benutzer & Rollen** — Rollenmodell (Admin, Vorstand, Kassenwart, Wertermittler, Benutzer) mit feingranularen Berechtigungen
-- **Backup** — verschlüsselte Datenbank-Backups mit Wiederherstellung, CSV-Export/-Import
+- **Backup** — verschlüsselte Datenbank-Backups mit Wiederherstellung, CSV-Export/-Import (exportierte Dateien lassen sich unverändert wieder importieren; Zeilen ohne ID legen neue Datensätze an, fehlerhafte Zeilen werden einzeln gemeldet und nicht übernommen)
 - **Audit-Log** — Nachverfolgung administrativer Aktionen
 
 Die Weboberfläche läuft komplett lokal (HTTPS mit selbstsigniertem Zertifikat); es werden keine externen Dienste oder CDNs eingebunden.

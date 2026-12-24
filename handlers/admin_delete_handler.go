@@ -89,7 +89,7 @@ func AdminInspektionLoeschenHandler(w http.ResponseWriter, r *http.Request) {
 	// Inspektion laden für Audit-Log
 	inspektion, err := models.GetInspektionByID(id)
 	if err != nil {
-		http.Error(w, "Inspektion nicht gefunden", http.StatusNotFound)
+		httpLadefehler(w, r, err, "Inspektion nicht gefunden")
 		return
 	}
 
@@ -97,7 +97,11 @@ func AdminInspektionLoeschenHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Abhängige Wertermittlungen prüfen
 	wertermittlungen, err := models.GetWertermittlungenByInspektionID(id)
-	if err == nil && len(wertermittlungen) > 0 {
+	if err != nil {
+		httpLadefehler(w, r, err, "")
+		return
+	}
+	if len(wertermittlungen) > 0 {
 		// Warnung: Abhängige Wertermittlungen vorhanden
 		if r.FormValue("force_delete") != "true" {
 			http.Error(w, fmt.Sprintf("Inspektion kann nicht gelöscht werden: %d abhängige Wertermittlungen vorhanden. Verwenden Sie 'Erzwingen' um trotzdem zu löschen.", len(wertermittlungen)), http.StatusConflict)
@@ -146,7 +150,7 @@ func AdminWertermittlungLoeschenHandler(w http.ResponseWriter, r *http.Request) 
 	// Wertermittlung laden für Audit-Log
 	wertermittlung, err := models.GetWertermittlungByID(id)
 	if err != nil {
-		http.Error(w, "Wertermittlung nicht gefunden", http.StatusNotFound)
+		httpLadefehler(w, r, err, "Wertermittlung nicht gefunden")
 		return
 	}
 
@@ -226,11 +230,18 @@ func AdminSystemInfoHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	systemInfo := models.GetSystemInfo()
+	systemInfo, err := models.GetSystemInfo()
+	if err != nil {
+		log.Printf("ERROR: Systeminformationen konnten nicht geladen werden: %v", err)
+		RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Die Systeminformationen konnten nicht geladen werden.", "/admin")
+		return
+	}
 	appMeta := getApplicationMetadata()
-	backupKeyState, _ := models.GetBackupKeyState()
-	if backupKeyState == nil {
-		backupKeyState = &models.BackupKeyState{}
+	backupKeyState, err := models.GetBackupKeyState()
+	if err != nil {
+		log.Printf("ERROR: Status des Backup-Schlüssels konnte nicht geladen werden: %v", err)
+		RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Der Status des Backup-Schlüssels konnte nicht geladen werden.", "/admin")
+		return
 	}
 
 	funcMap := template.FuncMap{

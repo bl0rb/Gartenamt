@@ -42,7 +42,7 @@ func (s *BerechnungsService) GetAllObstartenPreise() (map[string]PreisInfo, erro
 		}
 		preise[p.Name] = p
 	}
-	return preise, nil
+	return preise, rows.Err()
 }
 
 func (s *BerechnungsService) GetObstartPreis(obstart string) (PreisInfo, error) {
@@ -108,7 +108,7 @@ func (s *BerechnungsService) GetAllZieranpflanzungsPreise() (map[string]PreisInf
 
 		preise[p.Kategorie] = p
 	}
-	return preise, nil
+	return preise, rows.Err()
 }
 
 func (s *BerechnungsService) GetZieranpflanzungPreis(kategorie string) (float64, error) {

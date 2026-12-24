@@ -43,24 +43,26 @@ func LoadInvoiceDocumentData(parzelleID, month, year int, invoiceType string) (*
 	}
 
 	wasserRecords, err := models.GetWasserByParzelle(parzelleID)
-	if err == nil {
-		for _, record := range wasserRecords {
-			if record.Monat == month && record.Jahr == year {
-				copy := record
-				data.Wasser = &copy
-				break
-			}
+	if err != nil {
+		return nil, err
+	}
+	for _, record := range wasserRecords {
+		if record.Monat == month && record.Jahr == year {
+			copy := record
+			data.Wasser = &copy
+			break
 		}
 	}
 
 	stromRecords, err := models.GetStromByParzelle(parzelleID)
-	if err == nil {
-		for _, record := range stromRecords {
-			if record.Monat == month && record.Jahr == year {
-				copy := record
-				data.Strom = &copy
-				break
-			}
+	if err != nil {
+		return nil, err
+	}
+	for _, record := range stromRecords {
+		if record.Monat == month && record.Jahr == year {
+			copy := record
+			data.Strom = &copy
+			break
 		}
 	}
 

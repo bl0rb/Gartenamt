@@ -3,11 +3,13 @@ package handlers
 import (
 	"errors"
 	"html/template"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/bl0rb/gartenamt/models"
+	"github.com/bl0rb/gartenamt/services"
 
 	"github.com/gorilla/mux"
 )
@@ -20,12 +22,23 @@ import (
 // strukturelle Administration. Die Kennzahlen, der Handlungsbedarf- und der
 // Aktivitäten-Block kommen aus models/dashboard_stats.go.
 func AdminDashboardHandler(w http.ResponseWriter, r *http.Request) {
+	stats, statsErr := models.GetDashboardStats()
+	handlungsbedarf, handlungsbedarfErr := models.GetDashboardHandlungsbedarf()
+	aktivitaeten, aktivitaetenErr := models.GetLetzteAktivitaeten(8)
+	if err := errors.Join(statsErr, handlungsbedarfErr, aktivitaetenErr); err != nil {
+		// Nullwerte würden als "Kein Handlungsbedarf" erscheinen und
+		// überschrittene Fristen verdecken.
+		log.Printf("ERROR: Dashboard konnte nicht geladen werden: %v", err)
+		RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Das Dashboard konnte nicht geladen werden.", "/")
+		return
+	}
+
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/dashboard.html"))
 	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
 		"Title":              "Dashboard",
-		"Stats":              models.GetDashboardStats(),
-		"Handlungsbedarf":    models.GetDashboardHandlungsbedarf(),
-		"LetzteAktivitaeten": models.GetLetzteAktivitaeten(8),
+		"Stats":              stats,
+		"Handlungsbedarf":    handlungsbedarf,
+		"LetzteAktivitaeten": aktivitaeten,
 	}))
 }
 
@@ -146,8 +159,14 @@ func handleObstartenPost(r *http.Request) error {
 	name := r.FormValue("name")
 	kategorie := r.FormValue("kategorie")
 	einheit := r.FormValue("einheit")
-	standardpreis, _ := strconv.ParseFloat(r.FormValue("standardpreis"), 64)
-	maxAnzahl, _ := strconv.Atoi(r.FormValue("max_anzahl"))
+	standardpreis, err := services.ParseLocalizedFloat(r.FormValue("standardpreis"))
+	if err != nil || standardpreis < 0 {
+		return errors.New("ungueltiger Standardpreis")
+	}
+	maxAnzahl, err := strconv.Atoi(strings.TrimSpace(r.FormValue("max_anzahl")))
+	if err != nil || maxAnzahl < 0 {
+		return errors.New("ungueltige maximale Anzahl")
+	}
 	beschreibung := r.FormValue("beschreibung")
 
 	if r.FormValue("id") != "" {
@@ -170,14 +189,19 @@ func handleZieranpflanzungenPost(r *http.Request) error {
 	// Formulardaten verarbeiten
 	name := r.FormValue("name")
 	kategorie := r.FormValue("kategorie")
-	preisProQM, _ := strconv.ParseFloat(r.FormValue("preis_pro_qm"), 64)
+	preisProQM, err := services.ParseLocalizedFloat(r.FormValue("preis_pro_qm"))
+	if err != nil || preisProQM < 0 {
+		return errors.New("ungueltiger Preis pro Quadratmeter")
+	}
 	beschreibung := r.FormValue("beschreibung")
 
 	var maxFlaeche *int
 	if maxFlaecheStr := r.FormValue("max_flaeche"); maxFlaecheStr != "" {
-		if mf, err := strconv.Atoi(maxFlaecheStr); err == nil {
-			maxFlaeche = &mf
+		mf, err := strconv.Atoi(strings.TrimSpace(maxFlaecheStr))
+		if err != nil || mf < 0 {
+			return errors.New("ungueltige maximale Flaeche")
 		}
+		maxFlaeche = &mf
 	}
 
 	if r.FormValue("id") != "" {
@@ -260,17 +284,11 @@ func handleBauindexPost(r *http.Request) error {
 		return errors.New("ungueltiges Jahr")
 	}
 
-	bauindex, err := parseLocalizedFloat(r.FormValue("bauindex"))
+	bauindex, err := services.ParseLocalizedFloat(r.FormValue("bauindex"))
 	if err != nil || bauindex <= 0 {
 		return errors.New("ungueltiger Bauindex")
 	}
 
 	// Bauindex erstellen oder aktualisieren
 	return models.CreateBauindex(jahr, bauindex)
-}
-
-func parseLocalizedFloat(raw string) (float64, error) {
-	normalized := strings.TrimSpace(raw)
-	normalized = strings.ReplaceAll(normalized, ",", ".")
-	return strconv.ParseFloat(normalized, 64)
 }

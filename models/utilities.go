@@ -90,7 +90,7 @@ func (s *Strom) Save() error {
 
 // GetWasserByParzelle gets all water records for a parzelle
 func GetWasserByParzelle(parzelleID int) ([]Wasser, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, noten, erstellt_am 
+	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am
               FROM wasser WHERE parzelle_id=? ORDER BY jahr DESC, monat DESC`
 	rows, err := DB.Query(query, parzelleID)
 	if err != nil {
@@ -107,12 +107,12 @@ func GetWasserByParzelle(parzelleID int) ([]Wasser, error) {
 		}
 		records = append(records, w)
 	}
-	return records, nil
+	return records, rows.Err()
 }
 
 // GetStromByParzelle gets all electricity records for a parzelle
 func GetStromByParzelle(parzelleID int) ([]Strom, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, noten, erstellt_am 
+	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am
               FROM strom WHERE parzelle_id=? ORDER BY jahr DESC, monat DESC`
 	rows, err := DB.Query(query, parzelleID)
 	if err != nil {
@@ -129,7 +129,7 @@ func GetStromByParzelle(parzelleID int) ([]Strom, error) {
 		}
 		records = append(records, s)
 	}
-	return records, nil
+	return records, rows.Err()
 }
 
 // GetLetzteWasserablesung liefert die neueste Wasserablesung einer Parzelle
@@ -137,7 +137,7 @@ func GetStromByParzelle(parzelleID int) ([]Strom, error) {
 // Karte in der Parzellen-Akte reicht der letzte Eintrag; die volle Historie
 // liefert GetWasserByParzelle.
 func GetLetzteWasserablesung(parzelleID int) (*Wasser, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, noten, erstellt_am
+	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am
               FROM wasser WHERE parzelle_id=? ORDER BY jahr DESC, monat DESC LIMIT 1`
 	row := DB.QueryRow(query, parzelleID)
 
@@ -152,7 +152,7 @@ func GetLetzteWasserablesung(parzelleID int) (*Wasser, error) {
 // GetLetzteStromablesung liefert analog zu GetLetzteWasserablesung die
 // neueste Stromablesung einer Parzelle.
 func GetLetzteStromablesung(parzelleID int) (*Strom, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, noten, erstellt_am
+	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am
               FROM strom WHERE parzelle_id=? ORDER BY jahr DESC, monat DESC LIMIT 1`
 	row := DB.QueryRow(query, parzelleID)
 
@@ -166,7 +166,7 @@ func GetLetzteStromablesung(parzelleID int) (*Strom, error) {
 
 // GetWasserByID retrieves a single water record
 func GetWasserByID(id int) (*Wasser, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, noten, erstellt_am FROM wasser WHERE id=?`
+	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am FROM wasser WHERE id=?`
 	row := DB.QueryRow(query, id)
 
 	var w Wasser
@@ -179,7 +179,7 @@ func GetWasserByID(id int) (*Wasser, error) {
 
 // GetStromByID retrieves a single electricity record
 func GetStromByID(id int) (*Strom, error) {
-	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, noten, erstellt_am FROM strom WHERE id=?`
+	query := `SELECT id, parzelle_id, monat, jahr, verbrauch, kosten, COALESCE(noten, ''), erstellt_am FROM strom WHERE id=?`
 	row := DB.QueryRow(query, id)
 
 	var s Strom

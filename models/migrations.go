@@ -33,6 +33,7 @@ var migrations = []migration{
 	{Version: 2, Name: "legacy_column_upgrades", Apply: migrateLegacyColumns},
 	{Version: 3, Name: "users_must_change_password", Apply: migrateMustChangePassword},
 	{Version: 4, Name: "audit_log_description", Apply: migrateAuditLogDescription},
+	{Version: 5, Name: "null_text_columns", Apply: migrateNullTextColumns},
 }
 
 // applyPendingMigrations führt alle noch nicht angewendeten Migrationen aus.
@@ -410,6 +411,34 @@ func migrateAuditLogDescription(tx *sql.Tx) error {
 
 	_, err = tx.Exec("ALTER TABLE audit_log ADD COLUMN description TEXT")
 	return err
+}
+
+// migrateNullTextColumns ersetzt NULL durch leeren Text in den Spalten, die
+// ohne Vorgabewert nachträglich ergänzt (migrateLegacyColumns) oder vom
+// früheren CSV-Import geleert wurden. Die Anwendung kennt für diese Felder keinen
+// Unterschied zwischen "NULL" und "leer". Alle übrigen Werte bleiben unberührt.
+func migrateNullTextColumns(tx *sql.Tx) error {
+	tables := []struct {
+		name    string
+		columns []string
+	}{
+		{"parzellen", []string{"paechter_name", "email", "telefon", "paechter_strasse", "paechter_hausnr",
+			"paechter_plz", "paechter_ort", "paechter_adress", "notizen"}},
+		{"organization_settings", []string{"strasse", "hausnummer", "plz", "ort", "telefon", "email", "website",
+			"iban", "bic", "kontoinhaber", "smtp_host", "smtp_username", "smtp_password_enc",
+			"smtp_from_address", "smtp_from_name", "smtp_tls_mode", "imap_host", "imap_username",
+			"imap_password_enc", "steuernummer", "registernummer", "logo_path"}},
+		{"email_logs", []string{"message"}},
+	}
+
+	for _, table := range tables {
+		for _, column := range table.columns {
+			if _, err := tx.Exec(fmt.Sprintf(`UPDATE %s SET %s = '' WHERE %s IS NULL`, table.name, column, column)); err != nil {
+				return fmt.Errorf("NULL-Werte in %s.%s konnten nicht ersetzt werden: %w", table.name, column, err)
+			}
+		}
+	}
+	return nil
 }
 
 func columnExists(tx *sql.Tx, table, column string) (bool, error) {

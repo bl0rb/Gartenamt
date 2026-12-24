@@ -116,7 +116,7 @@ func InspektionHandler(w http.ResponseWriter, r *http.Request) {
 		if err := inspektion.Save(); err != nil {
 			parzelle, pErr := models.GetParzelleByID(parzelleID)
 			if pErr != nil {
-				RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+				renderLadefehler(w, r, pErr, "Diese Parzelle wurde nicht gefunden.")
 				return
 			}
 			renderInspektionForm(w, r, parzelle, "Die Inspektion konnte nicht gespeichert werden. Bitte versuchen Sie es erneut.")
@@ -129,11 +129,15 @@ func InspektionHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 
-	inspektion, _ := models.GetInspektionByParzelleID(parzelleID)
+	inspektion, err := models.GetInspektionByParzelleID(parzelleID)
+	if lesefehler(err) != nil {
+		renderLadefehler(w, r, err, "")
+		return
+	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/inspektion.html"))
 	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
@@ -151,13 +155,13 @@ func generateInspektionPDF(w http.ResponseWriter, r *http.Request, id int) {
 	if err != nil {
 		// Gestylte Fehlerseite wie beim Wertermittlungs-Pendant — ein
 		// veralteter Protokoll-Link fällt sonst aus dem Layout.
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Inspektion wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Inspektion wurde nicht gefunden.")
 		return
 	}
 
 	parzelle, err := models.GetParzelleByID(inspektion.ParzelleID)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 

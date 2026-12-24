@@ -3,6 +3,7 @@ package models
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -60,7 +61,10 @@ var VordefinierteManagel = []Mangel{
 }
 
 func (i *Inspektion) Save() error {
-	maengelJSON, _ := json.Marshal(i.Maengel)
+	maengelJSON, err := json.Marshal(i.Maengel)
+	if err != nil {
+		return fmt.Errorf("mängel konnten nicht gespeichert werden: %w", err)
+	}
 
 	if i.ID == 0 {
 		query := `INSERT INTO inspektionen (parzelle_id, datum, maengel, auflagen_erfuellt, frist) 
@@ -79,8 +83,20 @@ func (i *Inspektion) Save() error {
 	return nil
 }
 
+// maengelLesen liest die gespeicherte Mängelliste ein. Ein leeres Feld steht
+// für "keine Mängel erfasst", alles andere Unlesbare ist ein Fehler.
+func (i *Inspektion) maengelLesen(maengelJSON string) error {
+	if maengelJSON == "" {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(maengelJSON), &i.Maengel); err != nil {
+		return fmt.Errorf("mängelliste der Inspektion %d ist unlesbar: %w", i.ID, err)
+	}
+	return nil
+}
+
 func GetInspektionByParzelleID(parzelleID int) (*Inspektion, error) {
-	query := `SELECT id, parzelle_id, datum, maengel, auflagen_erfuellt, frist, erstellt_am 
+	query := `SELECT id, parzelle_id, datum, COALESCE(maengel, ''), auflagen_erfuellt, frist, erstellt_am
               FROM inspektionen WHERE parzelle_id=? ORDER BY datum DESC LIMIT 1`
 	row := DB.QueryRow(query, parzelleID)
 
@@ -93,7 +109,9 @@ func GetInspektionByParzelleID(parzelleID int) (*Inspektion, error) {
 		return nil, err
 	}
 
-	json.Unmarshal([]byte(maengelJSON), &i.Maengel)
+	if err := i.maengelLesen(maengelJSON); err != nil {
+		return nil, err
+	}
 	if frist.Valid {
 		i.Frist = &frist.Time
 	}

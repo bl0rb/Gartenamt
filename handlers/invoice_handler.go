@@ -225,14 +225,15 @@ func InvoicePreviewHandler(w http.ResponseWriter, r *http.Request) {
 	// Get parzelle
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
-		http.Error(w, "Parzelle not found", http.StatusNotFound)
+		httpLadefehler(w, r, err, "Parzelle not found")
 		return
 	}
 
 	// Get organization settings
 	org, err := models.GetOrganizationSettings()
 	if err != nil {
-		log.Printf("⚠️  Could not load organization settings: %v", err)
+		httpLadefehler(w, r, err, "")
+		return
 	}
 
 	// Build invoice data
@@ -265,7 +266,7 @@ func InvoiceHistoryHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
-		http.Error(w, "Parzelle not found", http.StatusNotFound)
+		httpLadefehler(w, r, err, "Parzelle not found")
 		return
 	}
 
@@ -319,7 +320,7 @@ func InvoicePDFDownloadHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
-		http.Error(w, "Parzelle not found", http.StatusNotFound)
+		httpLadefehler(w, r, err, "Parzelle not found")
 		return
 	}
 

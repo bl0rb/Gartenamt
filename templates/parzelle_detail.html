@@ -72,7 +72,7 @@
                         </div>
                         <div class="row mb-2">
                             <div class="col-sm-3"><strong>Erstellt:</strong></div>
-                            <div class="col-sm-9">{{.Parzelle.ErstelltAm.Format "02.01.2006 15:04"}}</div>
+                            <div class="col-sm-9">{{if .Parzelle.ErstelltAm.IsZero}}unbekannt{{else}}{{.Parzelle.ErstelltAm.Format "02.01.2006 15:04"}}{{end}}</div>
                         </div>
                     </div>
                 </div>

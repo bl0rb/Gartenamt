@@ -56,7 +56,7 @@ func GetAllObstarten() ([]ObstArt, error) {
 		}
 		obstarten = append(obstarten, o)
 	}
-	return obstarten, nil
+	return obstarten, rows.Err()
 }
 
 func GetObstartByID(id int) (*ObstArt, error) {
@@ -97,7 +97,7 @@ func GetAllZieranpflanzungen() ([]Zieranpflanzung, error) {
 		z.MaxFlaeche = maxFlaeche
 		zieranpflanzungen = append(zieranpflanzungen, z)
 	}
-	return zieranpflanzungen, nil
+	return zieranpflanzungen, rows.Err()
 }
 
 func GetZieranpflanzungByID(id int) (*Zieranpflanzung, error) {
@@ -135,7 +135,7 @@ func GetAllBauindexEintraege() ([]Bauindex, error) {
 		}
 		bauindexEintraege = append(bauindexEintraege, b)
 	}
-	return bauindexEintraege, nil
+	return bauindexEintraege, rows.Err()
 }
 
 func GetBauindexByJahr(jahr int) (*Bauindex, error) {
