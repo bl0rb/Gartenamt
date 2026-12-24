@@ -240,7 +240,7 @@ func wertermittlungForm() url.Values {
 		"strom_vorhanden": {"true"}, "strom_variante": {"ohne_beleg"}, "wasser_vorhanden": {"true"},
 		"obst_art[]": {"Apfel"}, "obst_anzahl[]": {"2"}, "obst_einheit[]": {"Stück"}, "obst_einzelpreis[]": {"25"},
 		"gemuese_einzelpflanzen_anzahl": {"4"}, "gemuese_reihen_meter": {"3"}, "kraeuter_flaeche": {"1"},
-		"zier_f1": {"5"}, "rasen": {"40"}, "teich_flaeche": {"4"}, "teich_typ": {"7"},
+		"zier_f1": {"5"}, "rasen": {"40"}, "teich_flaeche": {"4"}, "teich_typ": {"F6"},
 	}
 }
 
@@ -337,8 +337,8 @@ func TestFehlerNeuanzeigenVollstaendig(t *testing.T) {
 		form url.Values
 	}{
 		{"/parzellen/neu", url.Values{"nummer": {"99"}, "paechter_plz": {"abc"}}},
-		{"/parzellen/1/edit", url.Values{"nummer": {"13"}}},
-		{"/inspektion/1", url.Values{"mangel_1": {"true"}}},
+		{"/parzellen/1/edit", url.Values{"nummer": {"13"}, "groesse": {"100"}}},
+		{"/inspektion/1", url.Values{"mangel_1": {"true"}, "frist": {"2030-01-31"}}},
 		{"/wertermittlung/1", wertermittlungForm()},
 		{"/admin/users", url.Values{"username": {"neu"}}},
 		{"/admin/users/2/edit", url.Values{"action": {"update"}}},

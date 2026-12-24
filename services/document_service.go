@@ -11,6 +11,10 @@ import (
 	"github.com/jung-kurt/gofpdf"
 )
 
+// WertermittlungHinweisText steht auf jedem Wertermittlungsprotokoll.
+const WertermittlungHinweisText = "Gutachterliche Wertermittlung erstattet unabhängig davon, ob ein Rechtsanspruch auf Entschädigung besteht.\n" +
+	"Der scheidende Pächter hat das Recht, binnen 2 Wochen nach Erhalt gegen die Wertermittlung des Vereins Einspruch beim Vereinsvorstand einzulegen und eine erneute Wertermittlung durch die Bezirks-Wertermittler zu verlangen (Satzung)."
+
 type InvoiceDocumentData struct {
 	Parzelle  *models.Parzelle
 	Org       *models.OrganizationSettings
@@ -228,6 +232,10 @@ func GenerateInspektionPDFBytes(id int) ([]byte, error) {
 	for _, mangel := range inspektion.Maengel {
 		pdf.MultiCell(190, 6, tr(fmt.Sprintf("%d. %s", mangel.Nr, mangel.Beschreibung)), "", "", false)
 	}
+	if inspektion.WeitereAuflagen != "" {
+		pdf.MultiCell(190, 6, tr("Weitere Auflagen/Hinweise: "+inspektion.WeitereAuflagen), "", "L", false)
+	}
+	pdf.MultiCell(190, 6, tr(inspektion.ToilettenText()), "", "L", false)
 
 	var buf bytes.Buffer
 	if err := pdf.Output(&buf); err != nil {
@@ -273,6 +281,12 @@ func GenerateWertermittlungPDFBytes(id int) ([]byte, error) {
 	addLine("Gemüse/Kräuter", wertermittlung.GemuseWert)
 	addLine("Ziergehölze", wertermittlung.ZierWert)
 	addLine("Gesamt", wertermittlung.GesamtWert)
+	pdf.Ln(4)
+	for _, hinweis := range wertermittlung.Details.Hinweise {
+		pdf.MultiCell(190, 6, tr("Abweichung vom Richtwert - "+hinweis), "", "L", false)
+	}
+	pdf.Ln(4)
+	pdf.MultiCell(190, 6, tr(WertermittlungHinweisText), "", "", false)
 
 	var buf bytes.Buffer
 	if err := pdf.Output(&buf); err != nil {

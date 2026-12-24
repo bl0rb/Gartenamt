@@ -86,7 +86,7 @@ func TestAblesungFormularBehaeltJahr(t *testing.T) {
 			SAVE();
 			while (!document.getElementById('message').textContent) await fetch('/login');
 			return [offenNachAblehnung, jahr.value];`), e.session, "/abrechnung")
-		if got := string(result.Value); got != `["",2024]` {
+		if got := string(result.Value); got != `["","2024"]` {
 			t.Errorf("%s: %s, Meldungen %v", art, got, result.Text)
 		}
 		if n := lesefehlerZaehlen(t, "SELECT COUNT(*) FROM "+art+" WHERE parzelle_id = 2 AND jahr = 2024"); n != 1 {
@@ -126,7 +126,7 @@ func TestEinstellungenLiefernPasswortNichtZurueck(t *testing.T) {
 func TestGeleerteAdresseVerschwindetVonRechnung(t *testing.T) {
 	e := newTestEnv(t)
 	seedAll(t, e)
-	form := url.Values{"nummer": {"12a"}, "paechter_name": {"Neue Pächterin"}}
+	form := url.Values{"nummer": {"12a"}, "groesse": {"300"}, "paechter_name": {"Neue Pächterin"}}
 	if rec := e.request(t, "/parzellen/1/edit", form, e.session); rec.Code != http.StatusSeeOther {
 		t.Fatalf("Speichern: %d", rec.Code)
 	}

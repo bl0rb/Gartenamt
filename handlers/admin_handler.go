@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"html/template"
 	"log"
 	"net/http"
@@ -204,9 +205,20 @@ func handleZieranpflanzungenPost(r *http.Request) error {
 		maxFlaeche = &mf
 	}
 
+	// Die Wertermittlung hat je Kategorie ein Feld und damit genau einen Preis.
+	id, _ := strconv.Atoi(r.FormValue("id"))
+	var vorhanden string
+	err = models.DB.QueryRow(`SELECT name FROM zieranpflanzungen WHERE kategorie = ? AND aktiv = TRUE AND id != ? ORDER BY id`,
+		kategorie, id).Scan(&vorhanden)
+	if err == nil {
+		return fmt.Errorf("für die Kategorie %s ist bereits %q aktiv - bitte diesen Eintrag bearbeiten oder löschen", kategorie, vorhanden)
+	}
+	if lesefehler(err) != nil {
+		return err
+	}
+
 	if r.FormValue("id") != "" {
 		// Update bestehende Zieranpflanzung
-		id, _ := strconv.Atoi(r.FormValue("id"))
 		query := `UPDATE zieranpflanzungen SET name=?, kategorie=?, preis_pro_qm=?, 
                   beschreibung=?, max_flaeche=? WHERE id=?`
 		_, err := models.DB.Exec(query, name, kategorie, preisProQM, beschreibung, maxFlaeche, id)

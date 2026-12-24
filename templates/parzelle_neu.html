@@ -23,7 +23,7 @@
                             <div class="mb-3">
                                 <label for="groesse" class="form-label">Größe (m²) *</label>
                                 <input type="number" class="form-control" id="groesse" name="groesse" 
-                                       step="0.1" min="1" value="{{.Parzelle.Groesse}}" required>
+                                       step="0.1" min="1" value="{{.Groesse}}" required>
                             </div>
                         </div>
                     </div>
@@ -105,7 +105,7 @@
                         <div class="col-md-6">
                             <div class="mb-3">
                                 <label for="kuendigung_datum" class="form-label">Kündigungsdatum</label>
-                                <input type="date" class="form-control" id="kuendigung_datum" name="kuendigung_datum" value="{{if .Parzelle.KuendigungDatum}}{{.Parzelle.KuendigungDatum.Format "2006-01-02"}}{{end}}">
+                                <input type="date" class="form-control" id="kuendigung_datum" name="kuendigung_datum" value="{{.KuendigungDatum}}">
                             </div>
                         </div>
                     </div>

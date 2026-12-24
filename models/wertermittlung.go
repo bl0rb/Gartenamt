@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -31,10 +32,14 @@ type WertermittlungDetails struct {
 	Obst          []ObstDetail        `json:"obst"`
 	Gemuese       []GemuseDetail      `json:"gemuese"`
 	Zier          ZierDetail          `json:"zier"`
+	// Überschreitungen der Richtwerte. Sie werden nicht abgelehnt, sondern
+	// gehören zum Protokoll (Eigentümer-Entscheidung).
+	Hinweise []string `json:"hinweise,omitempty"`
 }
 
 // ERWEITERTE LaubeDetails mit manueller Eingabe
 type LaubeDetails struct {
+	Vorhanden             bool    `json:"vorhanden"` // fehlt in Altbeständen, siehe detailsLesen
 	Bauklasse             string  `json:"bauklasse"`
 	Erstellungsjahr       int     `json:"erstellungsjahr"`
 	Grundflaeche          float64 `json:"grundflaeche"`
@@ -46,9 +51,19 @@ type LaubeDetails struct {
 
 	// NEU: Manuelle Eingabe-Funktionen
 	ManuellEingegeben bool    `json:"manuell_eingegeben"`
-	RestwertProzent   float64 `json:"restwert_prozent"` // max 15%
+	RestwertProzent   float64 `json:"restwert_prozent"` // Richtwert max. 15%, siehe Hinweise
 	ManuellZeitwert   float64 `json:"manuell_zeitwert"`
 	Begruendung       string  `json:"begruendung"` // Grund für manuelle Eingabe
+
+	UeberschreitungBestaetigt bool `json:"ueberschreitung_bestaetigt,omitempty"` // Wert bewusst über der 15%-Grenze
+}
+
+// Material liefert den Auswahlwert des Formulars zum gespeicherten Abschreibungssatz.
+func (l LaubeDetails) Material() string {
+	if l.AbschreibungProzent > 0 && l.AbschreibungProzent <= 2.5 {
+		return "stein"
+	}
+	return "holz"
 }
 
 type BaulichkeitDetail struct {
@@ -71,7 +86,7 @@ type ObstDetail struct {
 	ID          int     `json:"id"`
 	Kategorie   string  `json:"kategorie"`
 	Art         string  `json:"art"`
-	Anzahl      int     `json:"anzahl"`
+	Anzahl      float64 `json:"anzahl"` // auch laufende Meter und m², daher mit Nachkommastellen
 	Einheit     string  `json:"einheit"`
 	EinzelPreis float64 `json:"einzel_preis"` // KORRIGIERT: richtige Feldname
 	GesamtWert  float64 `json:"gesamt_wert"`
@@ -95,17 +110,7 @@ type ZierDetail struct {
 	F4           float64 `json:"f4"`
 	F8           float64 `json:"f8"`
 	TeichFlaeche float64 `json:"teich_flaeche"`
-	TeichTyp     string  `json:"teich_typ"`
-}
-
-// KORRIGIERTE Bauindex-Tabelle mit aktuellen Daten bis 2026
-var BauindexTabelle = map[int]float64{
-	2026: 44.3, 2025: 42.9, 2024: 41.8, 2023: 38.4, 2022: 32.6, 2021: 30.7, 2020: 29.8, 2019: 28.0, 2018: 27.3, 2017: 26.6, 2016: 26.0,
-	2015: 25.6, 2014: 25.2, 2013: 24.7, 2012: 24.1, 2011: 23.4, 2010: 23.2, 2009: 23.3, 2008: 22.5, 2007: 20.9, 2006: 20.6,
-	2005: 20.4, 2004: 20.1, 2003: 20.2, 2002: 20.2, 2001: 20.2, 2000: 20.1, 1999: 20.3, 1998: 20.3, 1997: 20.5, 1996: 23.3,
-	1995: 22.3, 1994: 22.8, 1993: 21.7, 1992: 20.7, 1991: 19.5, 1990: 18.2, 1989: 17.8, 1988: 17.6, 1987: 17.5, 1986: 17.3,
-	1985: 17.3, 1984: 17.0, 1983: 16.5, 1982: 15.9, 1981: 15.1, 1980: 13.9, 1979: 12.8, 1978: 12.2, 1977: 11.7, 1976: 11.1,
-	1975: 11.0, 1974: 9.9,
+	TeichTyp     string  `json:"teich_typ"` // Kategorie F5, F6 oder F7
 }
 
 // HINZUGEFÜGTE ObstPreisTabelle Variable
@@ -333,10 +338,6 @@ var ObstPreisTabelle = map[string]ObstArt{
 func (w *Wertermittlung) BerechneLaubeWert(laube LaubeDetails, aktuellerBauindex float64) float64 {
 	// Falls manuell eingegeben, verwende manuellen Wert
 	if laube.ManuellEingegeben {
-		// Validierung: Max 15% Restwert
-		if laube.RestwertProzent > 15.0 {
-			laube.RestwertProzent = 15.0
-		}
 		if laube.RestwertProzent < 0.0 {
 			laube.RestwertProzent = 0.0
 		}
@@ -396,16 +397,13 @@ func (l *LaubeDetails) ValidiereManuellEingabe() []string {
 	var fehler []string
 
 	if l.ManuellEingegeben {
-		if l.RestwertProzent > 15.0 {
-			fehler = append(fehler, "Restwert darf maximal 15% betragen")
-		}
 		if l.RestwertProzent < 0.0 {
 			fehler = append(fehler, "Restwert kann nicht negativ sein")
 		}
 		if l.ManuellZeitwert < 0.0 {
 			fehler = append(fehler, "Manueller Zeitwert kann nicht negativ sein")
 		}
-		if l.Begruendung == "" {
+		if strings.TrimSpace(l.Begruendung) == "" {
 			fehler = append(fehler, "Begründung für manuelle Eingabe ist erforderlich")
 		}
 	}
@@ -458,14 +456,26 @@ func (w *Wertermittlung) Save() error {
 // detailsLesen liest die gespeicherten Einzelangaben ein. Ein leeres Feld
 // steht für "keine Einzelangaben", alles andere Unlesbare ist ein Fehler.
 func (w *Wertermittlung) detailsLesen(detailsJSON string) error {
-	if detailsJSON == "" {
-		return nil
+	if detailsJSON != "" {
+		if err := json.Unmarshal([]byte(detailsJSON), &w.Details); err != nil {
+			return fmt.Errorf("einzelangaben der Wertermittlung %d sind unlesbar: %w", w.ID, err)
+		}
 	}
-	if err := json.Unmarshal([]byte(detailsJSON), &w.Details); err != nil {
-		return fmt.Errorf("einzelangaben der Wertermittlung %d sind unlesbar: %w", w.ID, err)
+
+	// Altbestand: Das Vorhandensein der Laube wurde nicht gespeichert. Angaben
+	// zur Laube gab es aber nur, wenn sie als vorhanden erfasst war.
+	if w.LaubeWert > 0 || w.Details.Laube != (LaubeDetails{}) {
+		w.Details.Laube.Vorhanden = true
+	}
+	// Altbestand: Beim Teich stand der Preis statt der Kategorie. Der damals
+	// gespeicherte Betrag bleibt, wie er ist.
+	if kategorie, ok := teichTypAltbestand[w.Details.Zier.TeichTyp]; ok {
+		w.Details.Zier.TeichTyp = kategorie
 	}
 	return nil
 }
+
+var teichTypAltbestand = map[string]string{"5": "F5", "7": "F6", "15": "F7"}
 
 func GetWertermittlungByParzelleID(parzelleID int) (*Wertermittlung, error) {
 	query := `SELECT id, parzelle_id, inspektion_id, datum, laube_wert, baulichkeiten_wert, 

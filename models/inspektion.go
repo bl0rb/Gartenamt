@@ -14,7 +14,19 @@ type Inspektion struct {
 	Maengel          []Mangel   `json:"maengel"`
 	AuflagenErfuellt bool       `json:"auflagen_erfuellt"`
 	Frist            *time.Time `json:"frist"`
+	WeitereAuflagen  string     `json:"weitere_auflagen"`
+	KeineToiletten   bool       `json:"keine_toiletten"` // Bestätigung: keine illegalen Toiletten-Systeme
 	ErstelltAm       time.Time  `json:"erstellt_am"`
+}
+
+// ToilettenText gibt die Bestätigung des Formulars für Akte und Protokoll
+// wieder. Ältere Inspektionen haben sie nie gespeichert, deshalb heißt "nicht
+// gesetzt" nur, dass nichts erfasst ist.
+func (i *Inspektion) ToilettenText() string {
+	if i.KeineToiletten {
+		return "Auf der Parzelle sind keine illegalen Toiletten-Systeme: bestätigt"
+	}
+	return "Auf der Parzelle sind keine illegalen Toiletten-Systeme: keine Bestätigung erfasst"
 }
 
 type Mangel struct {
@@ -67,17 +79,17 @@ func (i *Inspektion) Save() error {
 	}
 
 	if i.ID == 0 {
-		query := `INSERT INTO inspektionen (parzelle_id, datum, maengel, auflagen_erfuellt, frist) 
-                  VALUES (?, ?, ?, ?, ?)`
-		result, err := DB.Exec(query, i.ParzelleID, i.Datum, string(maengelJSON), i.AuflagenErfuellt, i.Frist)
+		query := `INSERT INTO inspektionen (parzelle_id, datum, maengel, auflagen_erfuellt, frist, weitere_auflagen, keine_toiletten)
+                  VALUES (?, ?, ?, ?, ?, ?, ?)`
+		result, err := DB.Exec(query, i.ParzelleID, i.Datum, string(maengelJSON), i.AuflagenErfuellt, i.Frist, i.WeitereAuflagen, i.KeineToiletten)
 		if err != nil {
 			return err
 		}
 		id, _ := result.LastInsertId()
 		i.ID = int(id)
 	} else {
-		query := `UPDATE inspektionen SET datum=?, maengel=?, auflagen_erfuellt=?, frist=? WHERE id=?`
-		_, err := DB.Exec(query, i.Datum, string(maengelJSON), i.AuflagenErfuellt, i.Frist, i.ID)
+		query := `UPDATE inspektionen SET datum=?, maengel=?, auflagen_erfuellt=?, frist=?, weitere_auflagen=?, keine_toiletten=? WHERE id=?`
+		_, err := DB.Exec(query, i.Datum, string(maengelJSON), i.AuflagenErfuellt, i.Frist, i.WeitereAuflagen, i.KeineToiletten, i.ID)
 		return err
 	}
 	return nil
@@ -96,15 +108,15 @@ func (i *Inspektion) maengelLesen(maengelJSON string) error {
 }
 
 func GetInspektionByParzelleID(parzelleID int) (*Inspektion, error) {
-	query := `SELECT id, parzelle_id, datum, COALESCE(maengel, ''), auflagen_erfuellt, frist, erstellt_am
-              FROM inspektionen WHERE parzelle_id=? ORDER BY datum DESC LIMIT 1`
+	query := `SELECT id, parzelle_id, datum, COALESCE(maengel, ''), auflagen_erfuellt, frist, COALESCE(weitere_auflagen, ''), keine_toiletten, erstellt_am
+              FROM inspektionen WHERE parzelle_id=? ORDER BY datum DESC, id DESC LIMIT 1`
 	row := DB.QueryRow(query, parzelleID)
 
 	var i Inspektion
 	var maengelJSON string
 	var frist sql.NullTime
 
-	err := row.Scan(&i.ID, &i.ParzelleID, &i.Datum, &maengelJSON, &i.AuflagenErfuellt, &frist, &i.ErstelltAm)
+	err := row.Scan(&i.ID, &i.ParzelleID, &i.Datum, &maengelJSON, &i.AuflagenErfuellt, &frist, &i.WeitereAuflagen, &i.KeineToiletten, &i.ErstelltAm)
 	if err != nil {
 		return nil, err
 	}

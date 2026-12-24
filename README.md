@@ -24,7 +24,7 @@ Verwaltungssoftware für Kleingartenvereine: Parzellen, Pächter, Inspektionen, 
 
 - **Parzellenverwaltung** — Parzellen mit Pächterdaten anlegen, bearbeiten und verwalten
 - **Inspektionen** — Begehungsprotokolle mit Mängelerfassung (im Standard nach den Hamburger Richtlinien)
-- **Wertermittlung** — Wertermittlungsprotokolle mit PDF-Export (im Standard nach der Richtlinie des Landesbundes der Gartenfreunde in Hamburg e.V.)
+- **Wertermittlung** — Wertermittlungsprotokolle mit PDF-Export (im Standard nach der Richtlinie des Landesbundes der Gartenfreunde in Hamburg e.V.); überschrittene Richtwerte werden angezeigt und im Protokoll und Audit-Log vermerkt, nicht abgelehnt
 - **Abrechnung** — Wasser-/Stromzählerstände, Rechnungserstellung als PDF mit Rechnungsnummer und Bankverbindung, Sammelexport
 - **E-Mail-Versand** — Rechnungen und Infos direkt an Pächter senden (SMTP), Sammelversand mit Ergebnis je Parzelle und Schutz vor doppeltem Versand
 - **Benutzer & Rollen** — Rollenmodell (Admin, Vorstand, Kassenwart, Wertermittler, Benutzer) mit feingranularen Berechtigungen
@@ -83,6 +83,8 @@ SMTP-Zugangsdaten für den E-Mail-Versand werden in der App unter *Admin → Ein
 ## Wertermittlung nach LGH-Richtlinie
 
 Wertermittlung und Inspektion folgen im Standard den Hamburger Richtlinien: der Richtlinie für die Inspektion und Wertermittlung von Kleingärten bei Pächterwechsel des [Landesbundes der Gartenfreunde in Hamburg e.V.](https://www.gartenfreunde-hh.de/) Die offiziellen Richtlinien- und Formulardokumente sind urheberrechtlich geschützt und daher nicht Teil dieses Repositories — sie sind beim Landesbund erhältlich. Für andere Landesverbände lassen sich die Bewertungsgrundlagen (Obstgehölze, Zieranpflanzungen, Bauindex) in der App unter *Admin → Stammdaten* anpassen.
+
+Preise und Bauindex kommen ausschließlich aus den Stammdaten. Fehlt der Preis einer verwendeten Zierkategorie oder, bei vorhandener Laube, der Bauindex, wird nicht gespeichert, sondern der fehlende Wert gemeldet. Je Zierkategorie (F1–F8) kann nur ein Eintrag aktiv sein. Die Obergrenzen der Richtlinie (Laube 24 m² und 15 % manueller Restwert, Wege 40 m², Zierflächen 1/3 der Parzelle und höchstens 200 m², Teich 15 m²) sowie die Höchstmengen der Obstarten sind Richtwerte: Eine Überschreitung wird bei der Eingabe angezeigt und in Akte, PDF und Audit-Log festgehalten.
 
 ## Repository-Struktur
 

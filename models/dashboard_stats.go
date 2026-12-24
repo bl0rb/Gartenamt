@@ -84,7 +84,9 @@ func GetLetzteAktivitaeten(limit int) ([]DashboardAktivitaet, error) {
 // Dashboard (/dashboard) zusammen. Es werden ausschließlich Zustände gezählt,
 // die sich direkt aus vorhandenen Modellfeldern ableiten lassen (keine neuen
 // Fachkonzepte):
-//   - überschrittene Inspektionsfristen (frist < heute, auflagen_erfuellt = 0)
+//   - überschrittene Inspektionsfristen (frist < heute, auflagen_erfuellt = 0);
+//     es zählt nur die jüngste Inspektion je Parzelle, weil eine Nachbegehung
+//     als neue Inspektion gespeichert wird und die ältere Frist ablöst
 //   - gekündigte Parzellen ohne jede Inspektion
 //   - abgeschlossene Inspektionen (auflagen_erfuellt = 1), deren Parzelle noch
 //     keine Wertermittlung hat
@@ -101,8 +103,10 @@ func GetDashboardHandlungsbedarf() (DashboardHandlungsbedarf, error) {
 	var h DashboardHandlungsbedarf
 
 	if err := DB.QueryRow(`
-		SELECT COUNT(*) FROM inspektionen
-		WHERE frist IS NOT NULL AND frist < date('now') AND auflagen_erfuellt = 0
+		SELECT COUNT(*) FROM inspektionen i
+		WHERE i.frist IS NOT NULL AND i.frist < date('now') AND i.auflagen_erfuellt = 0
+		AND NOT EXISTS (SELECT 1 FROM inspektionen j WHERE j.parzelle_id = i.parzelle_id
+			AND (j.datum > i.datum OR (j.datum = i.datum AND j.id > i.id)))
 	`).Scan(&h.FristenUeberschritten); err != nil {
 		return DashboardHandlungsbedarf{}, err
 	}

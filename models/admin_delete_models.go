@@ -118,7 +118,7 @@ func GetAllInspektionen() ([]struct {
 	ParzelleNummer string      `json:"parzelle_nummer"`
 }, error) {
 	query := `
-		SELECT i.id, i.parzelle_id, i.datum, COALESCE(i.maengel, ''), i.auflagen_erfuellt, i.frist, i.erstellt_am,
+		SELECT i.id, i.parzelle_id, i.datum, COALESCE(i.maengel, ''), i.auflagen_erfuellt, i.frist, COALESCE(i.weitere_auflagen, ''), i.keine_toiletten, i.erstellt_am,
 		       p.nummer as parzelle_nummer
 		FROM inspektionen i
 		JOIN parzellen p ON i.parzelle_id = p.id
@@ -142,7 +142,7 @@ func GetAllInspektionen() ([]struct {
 		var parzelleNummer string
 
 		err := rows.Scan(&i.ID, &i.ParzelleID, &i.Datum, &maengelJSON,
-			&i.AuflagenErfuellt, &frist, &i.ErstelltAm, &parzelleNummer)
+			&i.AuflagenErfuellt, &frist, &i.WeitereAuflagen, &i.KeineToiletten, &i.ErstelltAm, &parzelleNummer)
 		if err != nil {
 			return nil, err
 		}
@@ -226,7 +226,7 @@ func GetAllWertermittlungen() ([]struct {
 
 // Lösch-Funktionen
 func GetInspektionByID(id int) (*Inspektion, error) {
-	query := `SELECT id, parzelle_id, datum, COALESCE(maengel, ''), auflagen_erfuellt, frist, erstellt_am
+	query := `SELECT id, parzelle_id, datum, COALESCE(maengel, ''), auflagen_erfuellt, frist, COALESCE(weitere_auflagen, ''), keine_toiletten, erstellt_am
               FROM inspektionen WHERE id = ?`
 	row := DB.QueryRow(query, id)
 
@@ -234,7 +234,7 @@ func GetInspektionByID(id int) (*Inspektion, error) {
 	var maengelJSON string
 	var frist sql.NullTime
 
-	err := row.Scan(&i.ID, &i.ParzelleID, &i.Datum, &maengelJSON, &i.AuflagenErfuellt, &frist, &i.ErstelltAm)
+	err := row.Scan(&i.ID, &i.ParzelleID, &i.Datum, &maengelJSON, &i.AuflagenErfuellt, &frist, &i.WeitereAuflagen, &i.KeineToiletten, &i.ErstelltAm)
 	if err != nil {
 		return nil, err
 	}

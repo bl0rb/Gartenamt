@@ -93,7 +93,7 @@ func TestRechnungsvorschauMaskiertPaechterdaten(t *testing.T) {
 	for _, feld := range []string{"nummer", "paechter_name", "paechter_strasse", "paechter_hausnr", "paechter_ort"} {
 		t.Run(feld, func(t *testing.T) {
 			// Derselbe Weg wie in der Anwendung: Parzelle bearbeiten, Vorschau öffnen.
-			form := url.Values{"nummer": {"12a"}, "paechter_name": {"Erika"}, "paechter_ort": {"Hamburg"}}
+			form := url.Values{"nummer": {"12a"}, "groesse": {"312.5"}, "paechter_name": {"Erika"}, "paechter_ort": {"Hamburg"}}
 			form.Set(feld, xssPayload)
 			if rec := e.request(t, "/parzellen/1/edit", form, e.session); rec.Code != http.StatusSeeOther {
 				t.Fatalf("Speichern: Status %d", rec.Code)
@@ -106,7 +106,7 @@ func TestRechnungsvorschauMaskiertPaechterdaten(t *testing.T) {
 		if err := (&models.OrganizationSettings{Name: xssPayload}).Save(); err != nil {
 			t.Fatal(err)
 		}
-		e.request(t, "/parzellen/1/edit", url.Values{"nummer": {"12a"}}, e.session)
+		e.request(t, "/parzellen/1/edit", url.Values{"nummer": {"12a"}, "groesse": {"312.5"}}, e.session)
 		assertEntschaerft(t, runBrowser(t, e, previewScript, e.session, "/abrechnung"))
 	})
 

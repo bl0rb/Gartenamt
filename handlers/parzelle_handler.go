@@ -15,6 +15,7 @@ import (
 
 	"github.com/bl0rb/gartenamt/middleware"
 	"github.com/bl0rb/gartenamt/models"
+	"github.com/bl0rb/gartenamt/services"
 
 	"github.com/gorilla/mux"
 	"github.com/mattn/go-sqlite3"
@@ -23,6 +24,9 @@ import (
 var plzPattern = regexp.MustCompile(`^\d+$`)
 var errInvalidPLZ = errors.New("invalid plz")
 var errInvalidEmail = errors.New("invalid email")
+var errMissingNummer = errors.New("missing nummer")
+var errInvalidGroesse = errors.New("invalid groesse")
+var errInvalidKuendigung = errors.New("invalid kuendigung_datum")
 
 // init registriert RenderErrorPage bei der middleware, damit dortige
 // http.Error-Pfade (403 bei fehlenden Berechtigungen) über dieselbe
@@ -126,6 +130,12 @@ func parzelleFormErrorMessage(err error) string {
 		return "Die E-Mail-Adresse ist ungültig."
 	case errors.Is(err, errInvalidPLZ):
 		return "Die PLZ darf nur aus Zahlen bestehen."
+	case errors.Is(err, errMissingNummer):
+		return "Bitte geben Sie eine Parzellennummer an."
+	case errors.Is(err, errInvalidGroesse):
+		return "Die Größe muss eine Zahl größer als 0 sein."
+	case errors.Is(err, errInvalidKuendigung):
+		return "Das Kündigungsdatum ist kein gültiges Datum."
 	default:
 		return "Die Eingaben sind unvollständig oder ungültig."
 	}
@@ -170,18 +180,23 @@ func populateParzelleFromForm(parzelle *models.Parzelle, r *http.Request) error 
 		}
 	}
 
-	if groesse := r.FormValue("groesse"); groesse != "" {
-		if g, err := strconv.ParseFloat(groesse, 64); err == nil {
-			parzelle.Groesse = g
-		}
+	if parzelle.Nummer == "" {
+		return errMissingNummer
 	}
 
+	groesse, err := services.ParseLocalizedFloat(r.FormValue("groesse"))
+	if err != nil || groesse <= 0 {
+		return errInvalidGroesse
+	}
+	parzelle.Groesse = groesse
+
+	parzelle.KuendigungDatum = nil
 	if kuendigung := r.FormValue("kuendigung_datum"); kuendigung != "" {
-		if t, err := time.Parse("2006-01-02", kuendigung); err == nil {
-			parzelle.KuendigungDatum = &t
+		t, err := time.Parse("2006-01-02", kuendigung)
+		if err != nil {
+			return errInvalidKuendigung
 		}
-	} else {
-		parzelle.KuendigungDatum = nil
+		parzelle.KuendigungDatum = &t
 	}
 
 	return nil
@@ -201,10 +216,22 @@ func renderParzelleForm(w http.ResponseWriter, r *http.Request, title string, pa
 	if err != nil {
 		log.Printf("ERROR: Vereinsname konnte nicht geladen werden: %v", err)
 	}
+	// Größe und Kündigungsdatum stehen nach einer Ablehnung so im Formular, wie
+	// sie eingegeben wurden - auch wenn sie sich nicht lesen ließen.
+	groesse, kuendigung := zahlFuerFeld(parzelle.Groesse), ""
+	if parzelle.KuendigungDatum != nil {
+		kuendigung = parzelle.KuendigungDatum.Format("2006-01-02")
+	}
+	if r.Method == http.MethodPost {
+		groesse, kuendigung = r.FormValue("groesse"), r.FormValue("kuendigung_datum")
+	}
+
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/parzelle_neu.html"))
 	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             title,
 		"Parzelle":          parzelle,
+		"Groesse":           groesse,
+		"KuendigungDatum":   kuendigung,
 		"IsEdit":            isEdit,
 		"Error":             errMsg,
 		"OrganizationName":  organizationName,

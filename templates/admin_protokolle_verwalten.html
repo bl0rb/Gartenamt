@@ -187,6 +187,7 @@
                                                 <span class="text-muted">Keine</span>
                                             {{else}}
                                                 <span class="badge bg-danger">{{len .Inspektion.Maengel}}</span>
+                                                {{if .Inspektion.WeitereAuflagen}}<span class="badge bg-danger">Weitere Auflagen</span>{{end}}
                                             {{end}}
                                         </td>
                                         <td>
