@@ -10,7 +10,7 @@ Danke für dein Interesse! Beiträge in Form von Bug-Reports, Verbesserungsvorsc
 
 ## Entwicklungsumgebung
 
-Voraussetzungen: Go 1.26.6+ (siehe [go.mod](go.mod)) und ein C-Compiler (SQLite via cgo).
+Voraussetzungen: Go 1.26.12+ (siehe [go.mod](go.mod)) und ein C-Compiler (SQLite via cgo).
 
 ```bash
 git clone https://github.com/bl0rb/Gartenamt.git

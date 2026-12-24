@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/bl0rb/Gartenamt?label=Release&logo=github&color=25503C&style=flat-square)](https://github.com/bl0rb/Gartenamt/releases/latest)
 [![Lizenz](https://img.shields.io/badge/Lizenz-PolyForm%20Noncommercial%201.0.0-6E7970?style=flat-square)](LICENSE)
 
-[![Go](https://img.shields.io/badge/Go-1.26.6-00ADD8?logo=go&logoColor=white&style=flat-square)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.26.12-00ADD8?logo=go&logoColor=white&style=flat-square)](go.mod)
 [![SQLite](https://img.shields.io/badge/SQLite-eingebettet-003B57?logo=sqlite&logoColor=white&style=flat-square)](#repository-struktur)
 [![macOS](https://img.shields.io/badge/macOS-universal-000000?logo=apple&logoColor=white&style=flat-square)](https://github.com/bl0rb/Gartenamt/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-amd64-0078D4?logo=windows&logoColor=white&style=flat-square)](https://github.com/bl0rb/Gartenamt/releases/latest)
@@ -35,7 +35,7 @@ Die Weboberfläche läuft komplett lokal (HTTPS mit selbstsigniertem Zertifikat)
 
 ## Schnellstart (lokal)
 
-Voraussetzung: Go 1.26.6+ und ein C-Compiler (für SQLite/cgo).
+Voraussetzung: Go 1.26.12+ und ein C-Compiler (für SQLite/cgo).
 
 ```bash
 git clone https://github.com/bl0rb/Gartenamt.git
