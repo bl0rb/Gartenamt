@@ -11,7 +11,7 @@
 [![Linux](https://img.shields.io/badge/Linux-amd64-FCC624?logo=linux&logoColor=black&style=flat-square)](https://github.com/bl0rb/Gartenamt/releases/latest)
 [![Docker](https://img.shields.io/badge/Docker-ubuntu%2026.04-2496ED?logo=docker&logoColor=white&style=flat-square)](DOCKER_DEPLOYMENT.md)
 
-[![govulncheck](https://img.shields.io/badge/govulncheck-0%20Befunde-2E6A44?logo=go&logoColor=white&style=flat-square)](.github/workflows/docker-build.yml)
+[![govulncheck](https://img.shields.io/badge/govulncheck-bei%20jedem%20Push-2E6A44?logo=go&logoColor=white&style=flat-square)](https://github.com/bl0rb/Gartenamt/actions/workflows/docker-build.yml)
 [![Audit & Pentest](https://img.shields.io/badge/Audit%20%26%20Pentest-Claude%20Opus%205-D97757?logo=anthropic&logoColor=white&style=flat-square)](#sicherheit)
 [![Container](https://img.shields.io/badge/Container-non--root%20uid%2010001-0DB7ED?logo=docker&logoColor=white&style=flat-square)](Dockerfile)
 [![HTTP-Header](https://img.shields.io/badge/HTTP-CSP%20%C2%B7%20HSTS%20%C2%B7%20SameSite-3F6382?style=flat-square)](middleware/security.go)
@@ -46,21 +46,21 @@ go run .
 Die App kennt zwei Betriebsmodi:
 
 - **Desktop-Modus** (Standard, z.B. Doppelklick auf App/Exe): HTTP unter `http://localhost:8080`, gebunden nur an das Loopback-Interface — keine Zertifikatswarnung, von außen nicht erreichbar. Der Browser öffnet sich automatisch, und in der Menüleiste (macOS) bzw. im System-Tray (Windows) erscheint ein Symbol mit *Gartenamt öffnen* und *Beenden*.
-- **Server-Modus** (`--no-browser`, z.B. Docker/NAS): HTTPS unter `https://localhost:8080` auf allen Interfaces. Das TLS-Zertifikat ist selbstsigniert; die Browser-Warnung beim ersten Aufruf ist erwartbar. Zusätzliche Hostnamen für das Zertifikat können über `TLS_EXTRA_HOSTS` konfiguriert werden.
+- **Server-Modus** (`--no-browser`, z.B. Docker/NAS): HTTPS unter `https://localhost:8080` auf allen Interfaces. Das TLS-Zertifikat ist selbstsigniert; die Browser-Warnung beim ersten Aufruf ist erwartbar. Zusätzliche Hostnamen und IP-Adressen für das Zertifikat können über `TLS_EXTRA_HOSTS` konfiguriert werden. Vor Ablauf erneuert die App das Zertifikat selbst, auch im laufenden Betrieb.
 
 Beim ersten Start wird ein Administrator-Konto **admin** mit einem **zufällig generierten Passwort** angelegt. Die Zugangsdaten werden auf der Konsole ausgegeben und **direkt auf der Login-Seite angezeigt**, bis das Passwort beim ersten Login geändert wurde (die Änderung wird erzwungen). Wird die App vor dem ersten Login neu gestartet, wird das Initialpasswort neu generiert.
 
 ## Schnellstart (Docker)
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
-Die Datenbank liegt im Volume `gartenamt-data` (`/data/kleingarten.db`).
+Die Datenbank liegt im Volume `gartenamt-data` (`/data/kleingarten.db`), das TLS-Zertifikat im Volume `gartenamt-certs`. Der Befehl baut das Image aus dem ausgecheckten Stand; für ein Update deshalb `git pull` und denselben Befehl mit `--build` erneut ausführen.
 
-**NAS (Synology & Co.):** [docker-compose.nas.yml](docker-compose.nas.yml) zieht das fertige Image von GHCR (`ghcr.io/bl0rb/gartenamt`) — nichts bauen, Daten liegen in `./nas-data/` neben der Compose-Datei, Update per `docker compose pull`. Details: [DOCKER_DEPLOYMENT.md](DOCKER_DEPLOYMENT.md).
+**NAS (Synology & Co.):** [docker-compose.nas.yml](docker-compose.nas.yml) zieht das fertige Image von GHCR (`ghcr.io/bl0rb/gartenamt`) — nichts bauen, Daten liegen in `./nas-data/` neben der Compose-Datei. **Vor dem ersten Start** muss dieses Verzeichnis angelegt und dem Container-Benutzer übertragen werden (`sudo chown -R 10001:10001 nas-data`). Für ein Update `KLEINGARTEN_TAG` auf die neue Version setzen, dann `docker compose -f docker-compose.nas.yml pull` und `docker compose -f docker-compose.nas.yml up -d`. Schritt für Schritt: [DOCKER_DEPLOYMENT.md](DOCKER_DEPLOYMENT.md).
 
-Optional gibt es ein modulares Setup mit zusätzlicher öffentlicher Vereins-Webseite (Nginx):
+Optional gibt es ein modulares Setup mit zusätzlicher öffentlicher Vereins-Webseite (Nginx). Die Webseite braucht vor dem Start ein TLS-Zertifikat in `modules/public-web/certs/`, und Impressum, Datenschutz, Kontakt und Login-Link sind Platzhalter, die vor der Veröffentlichung auszufüllen sind — siehe [modules/public-web/README.md](modules/public-web/README.md):
 
 ```bash
 docker compose -f docker-compose.modular.yml up --build
@@ -68,17 +68,17 @@ docker compose -f docker-compose.modular.yml up --build
 
 ## Konfiguration
 
-Alle Einstellungen sind optional und werden über Umgebungsvariablen (oder eine `.env`-Datei, siehe [.env.example](.env.example)) gesetzt:
+Alle Einstellungen sind optional und werden über Umgebungsvariablen (oder eine `.env`-Datei, siehe [.env.example](.env.example)) gesetzt. Mit Docker Compose liegt die `.env` neben der Compose-Datei; die Compose-Dateien reichen alle Variablen aus der Tabelle in den Container durch, nur `DB_PATH` ist dort fest gesetzt.
 
 | Variable | Zweck |
 |---|---|
-| `APP_SECRET_KEY` | Schlüssel für Backup-Verschlüsselung (32 Bytes, base64). Wird sonst beim ersten Start erzeugt. |
+| `APP_SECRET_KEY` | Schlüssel für Backups und gespeicherte SMTP-/IMAP-Passwörter (32 Bytes, base64). Wird sonst beim ersten Start erzeugt. Ein Wechsel macht vorhandene Backups und Passwörter unlesbar. |
 | `APP_SECRET_KEY_FILE` | Alternativ: Pfad zur Schlüsseldatei (Default: `.app_secret`) |
-| `DB_PATH` | Pfad zur SQLite-Datenbank (Default: `kleingarten.db`) |
-| `TLS_EXTRA_HOSTS` | Zusätzliche Hostnamen für das selbstsignierte Zertifikat (kommagetrennt) |
-| `TRUSTED_PROXY_IPS` | IPs vertrauenswürdiger Reverse-Proxys für die korrekte Client-IP-Ermittlung |
+| `DB_PATH` | Pfad zur SQLite-Datenbank (Default: `kleingarten.db`, im Docker-Image `/data/kleingarten.db`) |
+| `TLS_EXTRA_HOSTS` | Zusätzliche Hostnamen und IP-Adressen für das selbstsignierte Zertifikat (kommagetrennt) |
+| `TRUSTED_PROXY_IPS` | IPs vertrauenswürdiger Reverse-Proxys für die korrekte Client-IP in Audit-Log und Anmeldesperre |
 
-SMTP-Zugangsdaten für den E-Mail-Versand werden in der App unter *Admin → Vereinseinstellungen* hinterlegt (verschlüsselt gespeichert).
+SMTP-Zugangsdaten für den E-Mail-Versand werden in der App unter *Admin → Einstellungen* hinterlegt (verschlüsselt gespeichert).
 
 ## Wertermittlung nach LGH-Richtlinie
 
@@ -97,16 +97,21 @@ Wertermittlung und Inspektion folgen im Standard den Hamburger Richtlinien: der 
 ```bash
 go build ./...        # kompilieren
 go vet ./...          # statische Prüfung
+go test ./...         # Tests
 ./build-release.sh    # lokaler Release-Build (Docker-Image, Versionierung über VERSION-Datei)
 ```
 
 ## Releases & Updates
 
-Ein Git-Tag der Form `vX.Y.Z` löst den Release-Workflow aus, der fertige Binaries als GitHub-Release-Assets baut (inkl. SHA256-Prüfsummen):
+Vor einem Release `VERSION` und die Tag-Defaults in `docker-compose.nas.yml` und `docker-compose.yml` auf die neue Version setzen; `.github/scripts/check-versions.sh vX.Y.Z` prüft das. Ein Git-Tag der Form `vX.Y.Z` löst dann den Release-Workflow aus. Er wiederholt alle Prüfungen der CI und veröffentlicht erst danach das Docker-Image und die fertigen Binaries als GitHub-Release-Assets (inkl. SHA256-Prüfsummen). Tags mit Zusatz wie `vX.Y.Z-rc1` werden als Vorabversion veröffentlicht und ändern `latest` nicht.
 
 - `gartenamt-X.Y.Z-windows-amd64.exe`
 - `gartenamt-X.Y.Z-linux-amd64`
 - `gartenamt-X.Y.Z-macos-universal.dmg` (Apple Silicon + Intel)
+
+Die Prüfsummen erkennen Übertragungsfehler, sind aber kein Herkunftsnachweis. Binaries und Docker-Image sind nicht signiert.
+
+**Hinweis für Windows:** Die Exe ist nicht signiert, SmartScreen kann beim ersten Start deshalb vor einem unbekannten Herausgeber warnen.
 
 **Hinweis für macOS:** Das DMG ist nicht mit einem Apple-Developer-Zertifikat signiert, daher blockiert macOS die heruntergeladene App beim ersten Start. Je nach macOS-Version erscheint entweder „Entwickler kann nicht verifiziert werden" — dann über *Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen"* freigeben — oder die Meldung „ist beschädigt und kann nicht geöffnet werden". Letztere behebt ein Terminal-Befehl, der das Quarantäne-Attribut des Downloads entfernt:
 
@@ -142,7 +147,7 @@ Was fest eingebaut ist:
 
 Bewusst nicht geändert: Die Initial-Zugangsdaten des Administrators werden bis zur ersten Passwortänderung auf der Login-Seite angezeigt, damit sie beim Start als App-Bundle ohne sichtbare Konsole auffindbar bleiben. **Diese Änderung gehört deshalb in die Inbetriebnahme, nicht auf die Liste danach** — bis dahin kann jeder mit Netzzugriff das Konto übernehmen.
 
-`govulncheck` und die Testsuite laufen bei jedem Push in der CI.
+`govulncheck` und die Testsuite laufen bei jedem Push auf `main`, bei jedem Pull Request und vor jedem Release in der CI.
 
 ## Mitwirken
 

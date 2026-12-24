@@ -1,5 +1,7 @@
 # Build stage
-FROM golang:1.27-bookworm AS builder
+# Go-Version wie in go.mod (prüft .github/scripts/check-versions.sh). Die
+# Basis-Images sind per Digest festgelegt, Dependabot schlägt neue Stände vor.
+FROM golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36 AS builder
 
 WORKDIR /build
 
@@ -12,11 +14,15 @@ RUN go mod download
 
 ARG TARGETARCH=amd64
 COPY . .
-RUN CGO_ENABLED=1 go build -a -o gartenamt .
+# Version für die System-Info; ohne Angabe gilt die Datei VERSION.
+ARG VERSION=""
+RUN CGO_ENABLED=1 go build -a \
+    -ldflags "-X github.com/bl0rb/gartenamt/handlers.AppVersion=${VERSION:-$(tr -d '[:space:]' < VERSION)}" \
+    -o gartenamt .
 RUN ls -lh /build/gartenamt && echo "✅ Binary ready"
 
 # Runtime stage
-FROM ubuntu:26.04
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libsqlite3-0 ca-certificates curl && \
@@ -30,16 +36,23 @@ RUN chmod +x /usr/bin/gartenamt && \
 # Unprivilegierter Benutzer mit fester UID/GID: /data enthält Datenbank,
 # Backups, Exporte und den Backup-Schlüssel .app_secret - das braucht weder
 # root noch die bisherigen 0777.
-# Beim Update einer bestehenden Installation muss das Datenverzeichnis auf dem
-# Host einmalig übertragen werden: chown -R 10001:10001 ./nas-data
+# Ein vom Host eingebundenes Datenverzeichnis muss deshalb dieser UID gehören:
+# chown -R 10001:10001 ./nas-data
+# Benannte Volumes übernehmen Besitzer und Rechte der hier angelegten Ordner.
 RUN groupadd --gid 10001 gartenamt && \
     useradd --uid 10001 --gid 10001 --home-dir /home/gartenamt --create-home gartenamt && \
-    mkdir -p /data && \
+    mkdir -p /data /home/gartenamt/.gartenamt && \
     chown -R gartenamt:gartenamt /data /home/gartenamt && \
-    chmod 750 /data
+    chmod 750 /data && \
+    chmod 700 /home/gartenamt/.gartenamt
 
 # HOME steuert, wo das TLS-Zertifikat abgelegt wird (~/.gartenamt/certs).
 ENV HOME=/home/gartenamt
+
+# Fester Datenbankpfad: Ist /data nicht beschreibbar, bricht der Start mit
+# einem Fehler ab. Ohne DB_PATH würde die App in ein Verzeichnis außerhalb des
+# Volumes ausweichen, dessen Inhalt mit dem Container verloren geht.
+ENV DB_PATH=/data/kleingarten.db
 
 USER gartenamt
 

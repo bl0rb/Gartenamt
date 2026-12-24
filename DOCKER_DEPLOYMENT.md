@@ -8,23 +8,38 @@ Das NAS baut nichts selbst — es zieht das fertige Image aus der GitHub Contain
 # 1. docker-compose.nas.yml in einen Ordner auf dem NAS kopieren,
 #    z.B. /volume1/docker/gartenamt
 
-# 2. Starten
+# 2. PFLICHT vor dem ersten Start: Verzeichnisse anlegen und dem
+#    Container-Benutzer übertragen (UID/GID 10001, der Container läuft nicht
+#    als root). Sonst startet die App nicht oder in einer Endlosschleife neu.
+mkdir -p nas-data/gartenamt nas-data/certs
+sudo chown -R 10001:10001 nas-data
+
+# 3. Starten
 docker compose -f docker-compose.nas.yml up -d
 
-# 3. Logs ansehen (hier steht beim ersten Start das Admin-Passwort!)
+# 4. Logs ansehen (hier steht beim ersten Start das Admin-Passwort!)
 docker logs -f gartenamt
 ```
 
-Danach ist die App unter `https://<nas-ip>:8080` erreichbar (Zertifikatswarnung beim ersten Aufruf ist normal; `TLS_EXTRA_HOSTS` in einer `.env` neben der Compose-Datei vermeidet den Hostname-Mismatch).
+Danach ist die App unter `https://<nas-ip>:8080` erreichbar (Zertifikatswarnung beim ersten Aufruf ist normal; `TLS_EXTRA_HOSTS=nas.local,192.168.1.10` in einer `.env` neben der Compose-Datei nimmt Hostnamen und IP-Adressen ins Zertifikat auf und vermeidet den Hostname-Mismatch; neue Einträge führen beim nächsten Start zu einem neuen Zertifikat).
 
 **Update auf eine neue Version:**
 
 ```bash
+# In der .env neben der Compose-Datei, z.B. KLEINGARTEN_TAG=1.3.0
 docker compose -f docker-compose.nas.yml pull
 docker compose -f docker-compose.nas.yml up -d
 ```
 
-Datenbank-Migrationen laufen beim Start automatisch. Die Compose-Datei pinnt eine feste Version (`KLEINGARTEN_TAG`) statt eines beweglichen `latest`, damit ein Update reproduzierbar bleibt — für eine neue Version den Wert in der `.env` neben der Compose-Datei hochziehen.
+Datenbank-Migrationen laufen beim Start automatisch. Die Compose-Datei pinnt eine feste Version (`KLEINGARTEN_TAG`) statt eines beweglichen `latest`, damit ein Update reproduzierbar bleibt — ohne neuen Wert in `KLEINGARTEN_TAG` lädt `pull` nur dieselbe Version noch einmal.
+
+### Schlüssel in der .env prüfen (Update auf eine Version nach 1.3.0)
+
+Bis 1.3.0 reichten die Compose-Dateien `APP_SECRET_KEY`, `APP_SECRET_KEY_FILE` und `TRUSTED_PROXY_IPS` nicht in den Container durch. Steht `APP_SECRET_KEY` oder `APP_SECRET_KEY_FILE` bereits in der `.env` neben der Compose-Datei, war der Eintrag bisher wirkungslos: Backups und Mail-Passwörter sind mit dem Schlüssel aus `/data/.app_secret` verschlüsselt. Mit der neuen Compose-Datei würde der Eintrag greifen und vorhandene Backups wären nicht mehr lesbar. Deshalb **vor** dem Update den Eintrag entfernen oder auf den Inhalt von `.app_secret` setzen:
+
+```bash
+sudo cat nas-data/gartenamt/.app_secret
+```
 
 ### Einmalige Umstellung beim Update auf 1.1.0
 
@@ -50,9 +65,13 @@ Auf einem Rechner mit Docker das Image bauen und als Archiv transferieren:
 # Das erzeugte binary/gartenamt-docker-<version>.tar.gz aufs NAS
 # übertragen und dort importieren:
 docker load -i gartenamt-docker-<version>.tar.gz
-docker run -d --name gartenamt -p 8080:8080 -v gartenamt-data:/data \
-  -e DB_PATH=/data/kleingarten.db gartenamt:<version>
+docker run -d --name gartenamt --restart unless-stopped -p 8080:8080 \
+  -v gartenamt-data:/data \
+  -v gartenamt-certs:/home/gartenamt/.gartenamt \
+  gartenamt:<version>
 ```
+
+Das Archiv enthält das Image unter `gartenamt:<version>` und `gartenamt:latest`.
 
 Hinweis: Beim erneuten Import desselben Versions-Tags zeigen NAS-Tools ggf. einen Konflikt — vor jedem Release die VERSION erhöhen.
 
@@ -70,14 +89,14 @@ docker logs --follow --timestamps gartenamt
 **Common issues:**
 
 1. **Database permission error**
-   - Der Container läuft als UID/GID `10001` und braucht Schreibrechte auf `/data`
-   - Nach einem Update von einer Version vor 1.1.0: `sudo chown -R 10001:10001 ./nas-data`
+   - Der Container läuft als UID/GID `10001` und braucht Schreibrechte auf `/data` und auf `/home/gartenamt/.gartenamt` (TLS-Zertifikat)
+   - Neuinstallation ohne Schritt 2 oder Update von einer Version vor 1.1.0: `sudo chown -R 10001:10001 ./nas-data`
    
 2. **Port already in use**
    - Change port in compose: `8080:8080` → `8000:8080`
    
 3. **Missing dependencies**
-   - Container needs `sqlite-libs` (included in Alpine image)
+   - Container needs `libsqlite3-0` (included in the Ubuntu based image)
 
 ### Check container status
 
@@ -105,12 +124,16 @@ cd Gartenamt
 # Build for your NAS architecture
 docker build -t gartenamt:latest .
 
-# Run with debug logging
-docker run -it \
+# Required once: the container runs as UID/GID 10001
+sudo mkdir -p /mnt/data/gartenamt
+sudo chown -R 10001:10001 /mnt/data/gartenamt
+
+# Run in the foreground
+docker run -it --name gartenamt \
   -p 8080:8080 \
   -v /mnt/data/gartenamt:/data \
-  -e DEBUG=1 \
-  gartenamt
+  -v gartenamt-certs:/home/gartenamt/.gartenamt \
+  gartenamt:latest
 ```
 
 ### Manual test without compose
@@ -122,24 +145,28 @@ docker build -t gartenamt:test .
 # Run with interactive logging
 docker run -it \
   --rm \
+  --name gartenamt-test \
   -p 8080:8080 \
   -v kleingarten-test:/data \
-  gartenamt
+  gartenamt:test
 
-# View database
-docker exec gartenamt ls -la /data/
+# View database (in a second terminal)
+docker exec gartenamt-test ls -la /data/
 ```
 
 ## Data Persistence
 
 - Database is stored in `/data/kleingarten.db`
-- Mounted as a Docker volume: `gartenamt-data:/data`
+- Mounted as a Docker volume: `gartenamt-data:/data` (`docker-compose.nas.yml`: `./nas-data/gartenamt`)
+- TLS certificate: volume `gartenamt-certs:/home/gartenamt/.gartenamt` (`docker-compose.nas.yml`: `./nas-data/certs`)
 - Persists even if container is stopped/removed
 
 ## Environment Variables
 
-- `DB_PATH` - Database file path (default: `/data/kleingarten.db`)
-- `--no-browser` - Don't try to open browser (used automatically in Docker)
+- `DB_PATH` - Database file path (set to `/data/kleingarten.db` in the image)
+- `APP_SECRET_KEY`, `APP_SECRET_KEY_FILE`, `TLS_EXTRA_HOSTS`, `TRUSTED_PROXY_IPS` - optional, see [.env.example](.env.example). With Docker Compose put them into a `.env` file next to the compose file.
+
+The image starts the app with `--no-browser` (server mode, HTTPS on all interfaces).
 
 ## Performance
 
