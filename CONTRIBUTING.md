@@ -10,7 +10,7 @@ Danke für dein Interesse! Beiträge in Form von Bug-Reports, Verbesserungsvorsc
 
 ## Entwicklungsumgebung
 
-Voraussetzungen: Go 1.21+ und ein C-Compiler (SQLite via cgo).
+Voraussetzungen: Go 1.26.12+ (siehe [go.mod](go.mod)) und ein C-Compiler (SQLite via cgo).
 
 ```bash
 git clone https://github.com/bl0rb/Gartenamt.git
@@ -23,7 +23,18 @@ Vor jedem Pull Request:
 ```bash
 go build ./...
 go vet ./...
+go test ./...
 ```
+
+Die CI führt zusätzlich `go test -race ./...` und `govulncheck` aus, startet das gebaute Docker-Image und prüft die Compose-Dateien und Versionsangaben (`.github/scripts/`). Hebt ein Dependabot-PR das Go-Image im `Dockerfile` an, muss die Go-Zeile in `go.mod` im selben PR mitgehen.
+
+Ändern sich Go-Version, Go-Module oder Dateien unter `static/vendor/`, muss `THIRD_PARTY_LICENSES` im selben PR neu erzeugt werden, auch bei Dependabot-PRs, sonst schlägt die CI fehl:
+
+```bash
+.github/scripts/third-party-licenses.sh
+```
+
+Bei einem neuen Modul verlangt das Skript, dessen Lizenz zu prüfen und einzutragen. Ein neuer Bootstrap- oder Font-Awesome-Stand braucht zusätzlich passende Texte in `packaging/licenses/`.
 
 ## Datenbank-Änderungen (Schema-Migrationen)
 

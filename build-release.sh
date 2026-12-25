@@ -7,11 +7,11 @@
 # vX.Y.Z - Cross-Kompilieren mit CGO/SQLite funktioniert lokal nicht
 # zuverlässig, daher baut dieses Skript nur noch für die eigene Plattform.
 
-set -e
+set -euo pipefail
 
 PROJECT_NAME="gartenamt"
 VERSION_FILE="VERSION"
-if [ -n "$1" ]; then
+if [ -n "${1:-}" ]; then
     VERSION="$1"
 elif [ -f "$VERSION_FILE" ]; then
     VERSION=$(tr -d '[:space:]' < "$VERSION_FILE")
@@ -41,34 +41,31 @@ CGO_ENABLED=1 go build -ldflags "$LDFLAGS" -o "$BINARY_DIR/$PROJECT_NAME-$NATIVE
 
 # Build Docker image for amd64
 echo "🐳 Building Docker image (linux/amd64)..."
-DOCKER_BUILD_EXIT=0
-docker build --platform linux/amd64 -t "$PROJECT_NAME:$VERSION" -t "$PROJECT_NAME:latest" . > /tmp/docker_build.log 2>&1
-DOCKER_BUILD_EXIT=$?
-
-if [ $DOCKER_BUILD_EXIT -eq 0 ]; then
-    echo "✅ Docker image built: $PROJECT_NAME:$VERSION"
-
-    # Save Docker image for NAS import
-    echo "💾 Exporting Docker image to tar.gz..."
-    DOCKER_EXPORT_FILE="$BINARY_DIR/$PROJECT_NAME-docker-$VERSION.tar.gz"
-    docker save "$PROJECT_NAME:latest" | gzip > "$DOCKER_EXPORT_FILE" 2>/dev/null
-    DOCKER_EXPORT_EXIT=$?
-
-    if [ $DOCKER_EXPORT_EXIT -eq 0 ] && [ -f "$DOCKER_EXPORT_FILE" ]; then
-        DOCKER_SIZE=$(ls -lh "$DOCKER_EXPORT_FILE" | awk '{print $5}')
-        echo "✅ Docker image exported: $PROJECT_NAME-docker-$VERSION.tar.gz ($DOCKER_SIZE)"
-    else
-        echo "⚠️  Failed to export Docker image (exit code: $DOCKER_EXPORT_EXIT)"
-    fi
-else
-    echo "⚠️  Failed to build Docker image (exit code: $DOCKER_BUILD_EXIT)"
-    tail -20 /tmp/docker_build.log
+DOCKER_BUILD_LOG=$(mktemp)
+if ! docker build --platform linux/amd64 --build-arg VERSION="$VERSION" \
+    -t "$PROJECT_NAME:$VERSION" -t "$PROJECT_NAME:latest" . > "$DOCKER_BUILD_LOG" 2>&1; then
+    tail -20 "$DOCKER_BUILD_LOG"
+    echo "❌ Failed to build Docker image (full log: $DOCKER_BUILD_LOG)"
+    exit 1
 fi
+rm -f "$DOCKER_BUILD_LOG"
+echo "✅ Docker image built: $PROJECT_NAME:$VERSION"
+
+# Save Docker image for NAS import
+echo "💾 Exporting Docker image to tar.gz..."
+DOCKER_EXPORT_FILE="$BINARY_DIR/$PROJECT_NAME-docker-$VERSION.tar.gz"
+if ! docker save "$PROJECT_NAME:$VERSION" "$PROJECT_NAME:latest" | gzip > "$DOCKER_EXPORT_FILE"; then
+    rm -f "$DOCKER_EXPORT_FILE"
+    echo "❌ Failed to export Docker image"
+    exit 1
+fi
+DOCKER_SIZE=$(ls -lh "$DOCKER_EXPORT_FILE" | awk '{print $5}')
+echo "✅ Docker image exported: $PROJECT_NAME-docker-$VERSION.tar.gz ($DOCKER_SIZE)"
 
 # Create checksums
 echo "📦 Creating checksums..."
 cd "$BINARY_DIR"
-shasum -a 256 "$PROJECT_NAME-$NATIVE_SUFFIX" *.tar.gz 2>/dev/null > CHECKSUMS.txt || true
+shasum -a 256 "$PROJECT_NAME-$NATIVE_SUFFIX" *.tar.gz > CHECKSUMS.txt
 cd ..
 
 echo ""
@@ -81,5 +78,6 @@ echo "Usage:"
 echo "  Native binary:  ./$BINARY_DIR/$PROJECT_NAME-$NATIVE_SUFFIX"
 echo "  Docker (NAS):   1. Transfer $PROJECT_NAME-docker-$VERSION.tar.gz to NAS"
 echo "                  2. Load via NAS Docker GUI: docker load < $PROJECT_NAME-docker-$VERSION.tar.gz"
-echo "                  3. Create container with volume mount /data"
+echo "                  3. Create container with volume mount /data (host folder must belong to UID 10001,"
+echo "                     see DOCKER_DEPLOYMENT.md)"
 echo "  Plattform-Releases (exe/DMG/Linux): git tag v$VERSION && git push --tags"

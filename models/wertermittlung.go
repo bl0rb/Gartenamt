@@ -3,7 +3,11 @@ package models
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -20,6 +24,9 @@ type Wertermittlung struct {
 	GesamtWert        float64               `json:"gesamt_wert"`
 	Details           WertermittlungDetails `json:"details"`
 	ErstelltAm        time.Time             `json:"erstellt_am"`
+	Paechter          *PaechterStand        `json:"paechter"` // Pächter bei der Erfassung, nil = nicht erfasst
+	Version           int                   `json:"version"`  // zählt Korrekturen, siehe Save
+	Vorgang           string                `json:"-"`        // Kennung des Speichervorgangs, siehe Save
 }
 
 type WertermittlungDetails struct {
@@ -28,10 +35,17 @@ type WertermittlungDetails struct {
 	Obst          []ObstDetail        `json:"obst"`
 	Gemuese       []GemuseDetail      `json:"gemuese"`
 	Zier          ZierDetail          `json:"zier"`
+	// Überschreitungen der Richtwerte. Sie werden nicht abgelehnt, sondern
+	// gehören zum Protokoll (Eigentümer-Entscheidung).
+	Hinweise []string `json:"hinweise,omitempty"`
+	// Was beim Anlegen an Kündigung, Inspektion oder Mängelbeseitigung fehlte.
+	// Auch das sperrt nicht, sondern steht im Protokoll (Eigentümer-Entscheidung).
+	Voraussetzungen []string `json:"voraussetzungen,omitempty"`
 }
 
 // ERWEITERTE LaubeDetails mit manueller Eingabe
 type LaubeDetails struct {
+	Vorhanden             bool    `json:"vorhanden"` // fehlt in Altbeständen, siehe detailsLesen
 	Bauklasse             string  `json:"bauklasse"`
 	Erstellungsjahr       int     `json:"erstellungsjahr"`
 	Grundflaeche          float64 `json:"grundflaeche"`
@@ -43,9 +57,19 @@ type LaubeDetails struct {
 
 	// NEU: Manuelle Eingabe-Funktionen
 	ManuellEingegeben bool    `json:"manuell_eingegeben"`
-	RestwertProzent   float64 `json:"restwert_prozent"` // max 15%
+	RestwertProzent   float64 `json:"restwert_prozent"` // Richtwert max. 15%, siehe Hinweise
 	ManuellZeitwert   float64 `json:"manuell_zeitwert"`
 	Begruendung       string  `json:"begruendung"` // Grund für manuelle Eingabe
+
+	UeberschreitungBestaetigt bool `json:"ueberschreitung_bestaetigt,omitempty"` // Wert bewusst über der 15%-Grenze
+}
+
+// Material liefert den Auswahlwert des Formulars zum gespeicherten Abschreibungssatz.
+func (l LaubeDetails) Material() string {
+	if l.AbschreibungProzent > 0 && l.AbschreibungProzent <= 2.5 {
+		return "stein"
+	}
+	return "holz"
 }
 
 type BaulichkeitDetail struct {
@@ -68,7 +92,7 @@ type ObstDetail struct {
 	ID          int     `json:"id"`
 	Kategorie   string  `json:"kategorie"`
 	Art         string  `json:"art"`
-	Anzahl      int     `json:"anzahl"`
+	Anzahl      float64 `json:"anzahl"` // auch laufende Meter und m², daher mit Nachkommastellen
 	Einheit     string  `json:"einheit"`
 	EinzelPreis float64 `json:"einzel_preis"` // KORRIGIERT: richtige Feldname
 	GesamtWert  float64 `json:"gesamt_wert"`
@@ -92,17 +116,7 @@ type ZierDetail struct {
 	F4           float64 `json:"f4"`
 	F8           float64 `json:"f8"`
 	TeichFlaeche float64 `json:"teich_flaeche"`
-	TeichTyp     string  `json:"teich_typ"`
-}
-
-// KORRIGIERTE Bauindex-Tabelle mit aktuellen Daten bis 2026
-var BauindexTabelle = map[int]float64{
-	2026: 44.3, 2025: 42.9, 2024: 41.8, 2023: 38.4, 2022: 32.6, 2021: 30.7, 2020: 29.8, 2019: 28.0, 2018: 27.3, 2017: 26.6, 2016: 26.0,
-	2015: 25.6, 2014: 25.2, 2013: 24.7, 2012: 24.1, 2011: 23.4, 2010: 23.2, 2009: 23.3, 2008: 22.5, 2007: 20.9, 2006: 20.6,
-	2005: 20.4, 2004: 20.1, 2003: 20.2, 2002: 20.2, 2001: 20.2, 2000: 20.1, 1999: 20.3, 1998: 20.3, 1997: 20.5, 1996: 23.3,
-	1995: 22.3, 1994: 22.8, 1993: 21.7, 1992: 20.7, 1991: 19.5, 1990: 18.2, 1989: 17.8, 1988: 17.6, 1987: 17.5, 1986: 17.3,
-	1985: 17.3, 1984: 17.0, 1983: 16.5, 1982: 15.9, 1981: 15.1, 1980: 13.9, 1979: 12.8, 1978: 12.2, 1977: 11.7, 1976: 11.1,
-	1975: 11.0, 1974: 9.9,
+	TeichTyp     string  `json:"teich_typ"` // Kategorie F5, F6 oder F7
 }
 
 // HINZUGEFÜGTE ObstPreisTabelle Variable
@@ -330,10 +344,6 @@ var ObstPreisTabelle = map[string]ObstArt{
 func (w *Wertermittlung) BerechneLaubeWert(laube LaubeDetails, aktuellerBauindex float64) float64 {
 	// Falls manuell eingegeben, verwende manuellen Wert
 	if laube.ManuellEingegeben {
-		// Validierung: Max 15% Restwert
-		if laube.RestwertProzent > 15.0 {
-			laube.RestwertProzent = 15.0
-		}
 		if laube.RestwertProzent < 0.0 {
 			laube.RestwertProzent = 0.0
 		}
@@ -351,7 +361,7 @@ func (w *Wertermittlung) BerechneLaubeWert(laube LaubeDetails, aktuellerBauindex
 	// AUTOMATISCHE Berechnung (bestehende Logik, korrigiert)
 	grundwert := laube.HerstellungswertProQM * laube.Grundflaeche * aktuellerBauindex
 
-	aktuellesJahr := time.Now().Year()
+	aktuellesJahr := w.Bewertungsjahr()
 
 	// KORRIGIERT: Abschreibung beginnt im Jahr NACH Erstellung
 	abschreibungsjahre := aktuellesJahr - laube.Erstellungsjahr - 1
@@ -388,21 +398,27 @@ func (w *Wertermittlung) BerechneLaubeWert(laube LaubeDetails, aktuellerBauindex
 	return math.Max(zeitwert, mindestRestwert)
 }
 
+// Bewertungsjahr ist das Jahr, bis zu dem abgeschrieben wird. Eine Korrektur
+// behält das Datum ihrer Wertermittlung und rechnet deshalb nicht bis heute.
+func (w *Wertermittlung) Bewertungsjahr() int {
+	if w.Datum.IsZero() {
+		return time.Now().Year()
+	}
+	return w.Datum.Year()
+}
+
 // NEU: Validierungsfunktion für manuelle Eingabe
 func (l *LaubeDetails) ValidiereManuellEingabe() []string {
 	var fehler []string
 
 	if l.ManuellEingegeben {
-		if l.RestwertProzent > 15.0 {
-			fehler = append(fehler, "Restwert darf maximal 15% betragen")
-		}
 		if l.RestwertProzent < 0.0 {
 			fehler = append(fehler, "Restwert kann nicht negativ sein")
 		}
 		if l.ManuellZeitwert < 0.0 {
 			fehler = append(fehler, "Manueller Zeitwert kann nicht negativ sein")
 		}
-		if l.Begruendung == "" {
+		if strings.TrimSpace(l.Begruendung) == "" {
 			fehler = append(fehler, "Begründung für manuelle Eingabe ist erforderlich")
 		}
 	}
@@ -414,16 +430,45 @@ func (w *Wertermittlung) BerechneGesamtwert() {
 	w.GesamtWert = w.LaubeWert + w.BaulichkeitenWert + w.GemuseWert + w.ObstWert + w.ZierWert
 }
 
+var errUngueltigeZahl = errors.New("die Eingaben enthalten eine ungültige oder zu große Zahl")
+
+// ErrWertermittlungVeraltet meldet eine Korrektur auf Grundlage eines Stands,
+// den inzwischen jemand geändert oder gelöscht hat.
+var ErrWertermittlungVeraltet = errors.New("diese Wertermittlung wurde inzwischen geändert; öffnen Sie sie erneut und übernehmen Sie Ihre Eingaben")
+
+// Save legt ohne ID eine neue Wertermittlung samt Momentaufnahme des Pächters an.
+// Mit ID korrigiert es die vorhandene, aber nur in der geladenen Version; Pächter
+// und Inspektion bleiben dabei stehen. Vorgang ist in der Tabelle eindeutig: Ein
+// zweites Speichern mit derselben Kennung scheitert, statt zu verdoppeln.
 func (w *Wertermittlung) Save() error {
 	w.BerechneGesamtwert()
-	detailsJSON, _ := json.Marshal(w.Details)
+
+	// Überlaufende Eingaben (z.B. "1e999") ergeben Inf bzw. NaN. Solche Werte
+	// machen Protokoll und Summen unbrauchbar und lassen sich nicht als
+	// Details ablegen. Ist ein Teilwert nicht endlich, ist es auch die Summe.
+	if math.IsInf(w.GesamtWert, 0) || math.IsNaN(w.GesamtWert) {
+		return errUngueltigeZahl
+	}
+	detailsJSON, err := json.Marshal(w.Details)
+	if err != nil {
+		log.Printf("ERROR: Wertermittlung der Parzelle %d: %v", w.ParzelleID, err)
+		return errUngueltigeZahl
+	}
 
 	if w.ID == 0 {
+		paechter, err := heutigerPaechterStand(w.ParzelleID)
+		if err != nil {
+			return err
+		}
+		w.Paechter, w.Version = paechter, 1
+		name, adresse, email := paechter.werte()
 		query := `INSERT INTO wertermittlungen (parzelle_id, inspektion_id, datum, laube_wert, 
-                  baulichkeiten_wert, gemuese_wert, obst_wert, zier_wert, gesamt_wert, details) 
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                  baulichkeiten_wert, gemuese_wert, obst_wert, zier_wert, gesamt_wert, details,
+                  paechter_name, paechter_adresse, paechter_email, vorgang)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))`
 		result, err := DB.Exec(query, w.ParzelleID, w.InspektionID, w.Datum, w.LaubeWert,
-			w.BaulichkeitenWert, w.GemuseWert, w.ObstWert, w.ZierWert, w.GesamtWert, string(detailsJSON))
+			w.BaulichkeitenWert, w.GemuseWert, w.ObstWert, w.ZierWert, w.GesamtWert, string(detailsJSON),
+			name, adresse, email, w.Vorgang)
 		if err != nil {
 			return err
 		}
@@ -431,27 +476,61 @@ func (w *Wertermittlung) Save() error {
 		w.ID = int(id)
 	} else {
 		query := `UPDATE wertermittlungen SET datum=?, laube_wert=?, baulichkeiten_wert=?, 
-                  gemuese_wert=?, obst_wert=?, zier_wert=?, gesamt_wert=?, details=? WHERE id=?`
-		_, err := DB.Exec(query, w.Datum, w.LaubeWert, w.BaulichkeitenWert, w.GemuseWert,
-			w.ObstWert, w.ZierWert, w.GesamtWert, string(detailsJSON), w.ID)
-		return err
+                  gemuese_wert=?, obst_wert=?, zier_wert=?, gesamt_wert=?, details=?,
+                  version=version+1, vorgang=NULLIF(?, '') WHERE id=? AND parzelle_id=? AND version=?`
+		result, err := DB.Exec(query, w.Datum, w.LaubeWert, w.BaulichkeitenWert, w.GemuseWert,
+			w.ObstWert, w.ZierWert, w.GesamtWert, string(detailsJSON), w.Vorgang, w.ID, w.ParzelleID, w.Version)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrWertermittlungVeraltet
+		}
+		w.Version++
 	}
 	return nil
 }
 
-func GetWertermittlungByParzelleID(parzelleID int) (*Wertermittlung, error) {
-	query := `SELECT id, parzelle_id, inspektion_id, datum, laube_wert, baulichkeiten_wert, 
-              gemuese_wert, obst_wert, zier_wert, gesamt_wert, details, erstellt_am 
-              FROM wertermittlungen WHERE parzelle_id=? ORDER BY datum DESC LIMIT 1`
-	row := DB.QueryRow(query, parzelleID)
+// detailsLesen liest die gespeicherten Einzelangaben ein. Ein leeres Feld
+// steht für "keine Einzelangaben", alles andere Unlesbare ist ein Fehler.
+func (w *Wertermittlung) detailsLesen(detailsJSON string) error {
+	if detailsJSON != "" {
+		if err := json.Unmarshal([]byte(detailsJSON), &w.Details); err != nil {
+			return fmt.Errorf("einzelangaben der Wertermittlung %d sind unlesbar: %w", w.ID, err)
+		}
+	}
 
+	// Altbestand: Das Vorhandensein der Laube wurde nicht gespeichert. Angaben
+	// zur Laube gab es aber nur, wenn sie als vorhanden erfasst war.
+	if w.LaubeWert > 0 || w.Details.Laube != (LaubeDetails{}) {
+		w.Details.Laube.Vorhanden = true
+	}
+	// Altbestand: Beim Teich stand der Preis statt der Kategorie. Der damals
+	// gespeicherte Betrag bleibt, wie er ist.
+	if kategorie, ok := teichTypAltbestand[w.Details.Zier.TeichTyp]; ok {
+		w.Details.Zier.TeichTyp = kategorie
+	}
+	return nil
+}
+
+var teichTypAltbestand = map[string]string{"5": "F5", "7": "F6", "15": "F7"}
+
+const wertermittlungColumns = `id, parzelle_id, inspektion_id, datum, laube_wert, baulichkeiten_wert,
+	gemuese_wert, obst_wert, zier_wert, gesamt_wert, COALESCE(details, ''), erstellt_am, paechter_name, paechter_adresse, paechter_email,
+	version, COALESCE(vorgang, '')`
+
+// scanWertermittlung liest eine mit wertermittlungColumns abgefragte Zeile.
+func scanWertermittlung(scan func(dest ...interface{}) error) (*Wertermittlung, error) {
 	var w Wertermittlung
 	var detailsJSON string
 	var inspektionID sql.NullInt64
+	var paechter paechterSpalten
 
-	err := row.Scan(&w.ID, &w.ParzelleID, &inspektionID, &w.Datum, &w.LaubeWert,
+	err := scan(&w.ID, &w.ParzelleID, &inspektionID, &w.Datum, &w.LaubeWert,
 		&w.BaulichkeitenWert, &w.GemuseWert, &w.ObstWert, &w.ZierWert, &w.GesamtWert,
-		&detailsJSON, &w.ErstelltAm)
+		&detailsJSON, &w.ErstelltAm, &paechter.name, &paechter.adresse, &paechter.email, &w.Version, &w.Vorgang)
 	if err != nil {
 		return nil, err
 	}
@@ -460,7 +539,22 @@ func GetWertermittlungByParzelleID(parzelleID int) (*Wertermittlung, error) {
 		id := int(inspektionID.Int64)
 		w.InspektionID = &id
 	}
-	json.Unmarshal([]byte(detailsJSON), &w.Details)
+	w.Paechter = paechter.stand()
+	if err := w.detailsLesen(detailsJSON); err != nil {
+		return nil, err
+	}
 
 	return &w, nil
+}
+
+func GetWertermittlungByParzelleID(parzelleID int) (*Wertermittlung, error) {
+	return scanWertermittlung(DB.QueryRow(`SELECT `+wertermittlungColumns+`
+              FROM wertermittlungen WHERE parzelle_id=? ORDER BY datum DESC, id DESC LIMIT 1`, parzelleID).Scan)
+}
+
+// WertermittlungGespeichert meldet, ob ein Speichervorgang schon ausgeführt ist.
+func WertermittlungGespeichert(vorgang string) (bool, error) {
+	var vorhanden bool
+	err := DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM wertermittlungen WHERE vorgang = ?)`, vorgang).Scan(&vorhanden)
+	return vorhanden, err
 }

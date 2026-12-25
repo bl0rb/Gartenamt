@@ -1,11 +1,15 @@
 package handlers
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"html/template"
 	"log"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,11 +26,7 @@ import (
 
 const lghOrgName = "Landesbund der Gartenfreunde in Hamburg e.V."
 const stromManuellFestwert = 80.0
-const stromMaxBetrag = 1900.0
-const fallbackBauindex = 44.3 // Fallback 2026, falls der Bauindex-Service nicht erreichbar ist
-
-const wertermittlungHinweisText = "Gutachterliche Wertermittlung erstattet unabhängig davon, ob ein Rechtsanspruch auf Entschädigung besteht.\n" +
-	"Der scheidende Pächter hat das Recht, binnen 2 Wochen nach Erhalt gegen die Wertermittlung des Vereins Einspruch beim Vereinsvorstand einzulegen und eine erneute Wertermittlung durch die Bezirks-Wertermittler zu verlangen (Satzung)."
+const fruehestesJahr = 1800 // davor ist ein Baujahr ein Tippfehler
 
 const wertermittlungEmpfangText = "Ich habe die Wertermittlung vor dem Kauf zur Einsicht erhalten. Mir ist bekannt, dass ich das Inventar nicht mit zu übernehmen brauche und die Laube auch leergeräumt zum ermittelten Wert übernehmen kann."
 
@@ -43,133 +43,333 @@ func WertermittlungHandler(w http.ResponseWriter, r *http.Request) {
 
 	parzelle, err := models.GetParzelleByID(parzelleID)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 
+	// Ohne diese Angabe legt das Speichern immer eine neue Wertermittlung an.
+	var korrektur *models.Wertermittlung
+	if eingabe := r.FormValue("korrektur_id"); eingabe != "" {
+		id, _ := strconv.Atoi(eingabe)
+		korrektur, err = models.GetWertermittlungByID(id)
+		if err != nil {
+			renderLadefehler(w, r, err, "Diese Wertermittlung wurde nicht gefunden.")
+			return
+		}
+		if korrektur.ParzelleID != parzelle.ID {
+			RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Wertermittlung gehört nicht zu Parzelle "+parzelle.Nummer+".", parzellenBasePath(r))
+			return
+		}
+	}
+
 	if r.Method == "POST" {
-		if err := handleWertermittlungPostMitService(w, r, parzelleID); err != nil {
+		if err := handleWertermittlungPostMitService(r, parzelle, korrektur); err != nil {
 			log.Printf("Fehler bei Wertermittlung POST: %v", err)
-			renderWertermittlungFehler(w, r, parzelle, err)
+			renderWertermittlungForm(w, r, parzelle, nil, korrektur, "Die Wertermittlung konnte nicht gespeichert werden: "+err.Error())
 			return
 		}
 		http.Redirect(w, r, parzellenBasePath(r)+"/"+strconv.Itoa(parzelleID), http.StatusSeeOther)
 		return
 	}
 
-	handleWertermittlungGet(w, r, parzelle)
+	handleWertermittlungGet(w, r, parzelle, korrektur)
 }
 
-func handleWertermittlungPostMitService(w http.ResponseWriter, r *http.Request, parzelleID int) error {
+// formularEingaben liest die Zahlen eines Formulars und sammelt Verstöße mit
+// der Bezeichnung des Felds, damit alle Fehler auf einmal gemeldet werden.
+// Leere Felder gelten als "keine Angabe" (0).
+type formularEingaben struct {
+	form   url.Values
+	fehler []string
+}
+
+func (f *formularEingaben) melde(format string, args ...interface{}) {
+	f.fehler = append(f.fehler, fmt.Sprintf(format, args...))
+}
+
+func (f *formularEingaben) text(feld string) string {
+	return strings.TrimSpace(f.form.Get(feld))
+}
+
+func (f *formularEingaben) zahl(feld, bezeichnung string) float64 {
+	return f.zahlAus(f.form.Get(feld), bezeichnung)
+}
+
+func (f *formularEingaben) zahlAus(eingabe, bezeichnung string) float64 {
+	if strings.TrimSpace(eingabe) == "" {
+		return 0
+	}
+	wert, err := services.ParseLocalizedFloat(eingabe)
+	if err != nil {
+		f.melde("%s: %q ist keine gültige Zahl", bezeichnung, eingabe)
+		return 0
+	}
+	if wert < 0 {
+		f.melde("%s darf nicht negativ sein", bezeichnung)
+		return 0
+	}
+	return wert
+}
+
+// pflichtZahl ist zahlAus für Angaben, ohne die nicht gerechnet werden kann.
+func (f *formularEingaben) pflichtZahl(eingabe, bezeichnung string) float64 {
+	vorher := len(f.fehler)
+	wert := f.zahlAus(eingabe, bezeichnung)
+	if wert == 0 && len(f.fehler) == vorher {
+		f.melde("%s fehlt", bezeichnung)
+	}
+	return wert
+}
+
+// jahr liest eine Jahreszahl bis einschließlich dieses Jahres.
+func (f *formularEingaben) jahr(feld, bezeichnung string) int {
+	eingabe := f.text(feld)
+	if eingabe == "" {
+		return 0
+	}
+	jahr, err := strconv.Atoi(eingabe)
+	if heute := time.Now().Year(); err != nil || jahr < fruehestesJahr || jahr > heute {
+		f.melde("%s muss eine Jahreszahl von %d bis %d sein", bezeichnung, fruehestesJahr, heute)
+		return 0
+	}
+	return jahr
+}
+
+// auswahl prüft ein Feld mit festen Antworten; leer liefert die erste.
+func (f *formularEingaben) auswahl(feld, bezeichnung string, erlaubt ...string) string {
+	eingabe := f.text(feld)
+	if eingabe == "" {
+		return erlaubt[0]
+	}
+	if !slices.Contains(erlaubt, eingabe) {
+		f.melde("%s: %q steht nicht zur Auswahl", bezeichnung, eingabe)
+		return erlaubt[0]
+	}
+	return eingabe
+}
+
+// preisAuswahl ist auswahl für Felder, deren Antworten feste Preise sind.
+func (f *formularEingaben) preisAuswahl(feld, bezeichnung string, erlaubt ...string) float64 {
+	if f.text(feld) == "" {
+		f.melde("%s fehlt", bezeichnung)
+		return 0
+	}
+	preis, _ := strconv.ParseFloat(f.auswahl(feld, bezeichnung, erlaubt...), 64)
+	return preis
+}
+
+// obstZeilen liest die Obstliste. Ganz leere Zeilen sind nicht benutzte
+// Formularfelder, unvollständige werden abgelehnt.
+func (f *formularEingaben) obstZeilen() []models.ObstDetail {
+	var zeilen []models.ObstDetail
+	for i, z := range obstEingaben(f.form) {
+		if z.Art == "" && z.Anzahl == "" && z.EinzelPreis == "" {
+			continue
+		}
+		name := fmt.Sprintf("Obst, Zeile %d", i+1)
+		if z.Art == "" {
+			f.melde("%s: Obstart fehlt", name)
+			continue
+		}
+		name += " (" + z.Art + ")"
+		anzahl := f.pflichtZahl(z.Anzahl, name+": Anzahl/Menge")
+		einzelpreis := f.pflichtZahl(z.EinzelPreis, name+": Einzelpreis")
+		zeilen = append(zeilen, models.ObstDetail{
+			ID:          len(zeilen) + 1,
+			Art:         z.Art,
+			Anzahl:      anzahl,
+			Einheit:     z.Einheit,
+			EinzelPreis: einzelpreis,
+			GesamtWert:  anzahl * einzelpreis,
+		})
+	}
+	return zeilen
+}
+
+// obstEingabe ist eine Obstzeile, wie sie im Formular steht.
+type obstEingabe struct {
+	ID                                        int
+	Art, Anzahl, Einheit, EinzelPreis, Gesamt string
+}
+
+// obstEingaben stellt die parallelen Listen des Formulars zu Zeilen zusammen.
+// Fehlt in einer Liste ein Eintrag, bleibt das Feld der Zeile leer.
+func obstEingaben(form url.Values) []obstEingabe {
+	laenge := 0
+	for _, feld := range []string{"obst_art[]", "obst_anzahl[]", "obst_einzelpreis[]"} {
+		laenge = max(laenge, len(form[feld]))
+	}
+	wert := func(feld string, i int) string {
+		if i < len(form[feld]) {
+			return strings.TrimSpace(form[feld][i])
+		}
+		return ""
+	}
+	zeilen := make([]obstEingabe, laenge)
+	for i := range zeilen {
+		zeilen[i] = obstEingabe{ID: i + 1, Art: wert("obst_art[]", i), Anzahl: wert("obst_anzahl[]", i),
+			Einheit: wert("obst_einheit[]", i), EinzelPreis: wert("obst_einzelpreis[]", i)}
+		if zeilen[i].Einheit == "" {
+			zeilen[i].Einheit = "Stück"
+		}
+	}
+	return zeilen
+}
+
+// fehlendeVoraussetzungen nennt, was die Richtlinie vor einer Wertermittlung
+// verlangt und hier noch fehlt. Das sperrt nicht, sondern wird angezeigt und im
+// Protokoll festgehalten (Eigentümer-Entscheidung).
+func fehlendeVoraussetzungen(parzelle *models.Parzelle, inspektion *models.Inspektion) []string {
+	var fehlt []string
+	if parzelle.KuendigungDatum == nil {
+		fehlt = append(fehlt, "Für die Parzelle ist keine Kündigung eingetragen.")
+	}
+	if inspektion == nil {
+		return append(fehlt, "Für den eingetragenen Pächter liegt keine Inspektion vor.")
+	}
+	if !inspektion.AuflagenErfuellt {
+		offen := 0
+		for _, m := range inspektion.Maengel {
+			if !m.Erfuellt {
+				offen++
+			}
+		}
+		umfang := fmt.Sprintf("offene Mängel: %d", offen)
+		if inspektion.WeitereAuflagen != "" {
+			umfang += ", dazu weitere Auflagen"
+		}
+		fehlt = append(fehlt, fmt.Sprintf("Die Mängelbeseitigung nach der Inspektion vom %s ist nicht erfasst (%s).", inspektion.Datum.Format("02.01.2006"), umfang))
+	}
+	return fehlt
+}
+
+// vorgangsKennung bildet aus dem abgeschickten Formular die Kennung, mit der ein
+// doppelter Klick auf Speichern erkannt wird. formular_id ist je geöffnetem
+// Formular zufällig, geänderte Eingaben ergeben eine andere Kennung.
+func vorgangsKennung(form url.Values) string {
+	if form.Get("formular_id") == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(form.Encode())))
+}
+
+func handleWertermittlungPostMitService(r *http.Request, parzelle *models.Parzelle, korrektur *models.Wertermittlung) error {
+	if err := r.ParseForm(); err != nil {
+		return fmt.Errorf("das Formular ist nicht lesbar: %w", err)
+	}
+
 	// Berechnungs-Service initialisieren
 	berechnungsService := services.NewBerechnungsService(models.DB)
 
 	wertermittlung := &models.Wertermittlung{
-		ParzelleID: parzelleID,
+		ParzelleID: parzelle.ID,
 		Datum:      time.Now(),
 	}
-	if existing, err := models.GetWertermittlungByParzelleID(parzelleID); err == nil && existing != nil {
-		wertermittlung.ID = existing.ID
+	if korrektur != nil {
+		// Eine Korrektur ändert die Angaben, nicht Anlass, Zeitpunkt und Pächter.
+		wertermittlung.ID = korrektur.ID
+		wertermittlung.Datum = korrektur.Datum
+		wertermittlung.ErstelltAm = korrektur.ErstelltAm
+		wertermittlung.InspektionID = korrektur.InspektionID
+		wertermittlung.Paechter = korrektur.Paechter
+		wertermittlung.Details.Voraussetzungen = korrektur.Details.Voraussetzungen
+		wertermittlung.Version, _ = strconv.Atoi(r.FormValue("korrektur_version"))
+	} else {
+		if _, err := models.GetWertermittlungByParzelleID(parzelle.ID); lesefehler(err) != nil {
+			return fmt.Errorf("die vorhandene Wertermittlung ist nicht lesbar: %w", err)
+		}
+		inspektion, err := aktuelleInspektion(parzelle)
+		if err != nil {
+			return fmt.Errorf("die Inspektion ist nicht lesbar: %w", err)
+		}
+		if inspektion != nil {
+			wertermittlung.InspektionID = &inspektion.ID
+		}
+		wertermittlung.Details.Voraussetzungen = fehlendeVoraussetzungen(parzelle, inspektion)
 	}
+	wertermittlung.Vorgang = vorgangsKennung(r.PostForm)
+	bewertungsjahr := wertermittlung.Bewertungsjahr()
+	var err error
 
+	eingaben := &formularEingaben{form: r.Form}
 	var laubeWert float64 = 0
 
 	// A. LAUBE - mit Service-Integration für Bauindex
 	if r.FormValue("laube_vorhanden") == "true" {
-		laubeDetails := models.LaubeDetails{}
-
-		// Grundlegende Laube-Daten
-		if erstellungsjahr := r.FormValue("laube_erstellungsjahr"); erstellungsjahr != "" {
-			if jahr, err := strconv.Atoi(erstellungsjahr); err == nil {
-				laubeDetails.Erstellungsjahr = jahr
-			}
+		laubeDetails := models.LaubeDetails{
+			Vorhanden:           true,
+			Bauklasse:           eingaben.auswahl("laube_bauklasse", "Laube: Bauklasse", "", "A1", "A2", "A3", "A4", "A5", "A6"),
+			Erstellungsjahr:     eingaben.jahr("laube_erstellungsjahr", "Laube: Erstellungsjahr"),
+			Grundflaeche:        eingaben.pflichtZahl(r.FormValue("laube_grundflaeche"), "Laube: Grundfläche"),
+			AbschreibungProzent: 3.0, // Standard für Holzlauben
 		}
-
-		if grundflaeche := r.FormValue("laube_grundflaeche"); grundflaeche != "" {
-			if gf, err := strconv.ParseFloat(grundflaeche, 64); err == nil {
-				laubeDetails.Grundflaeche = gf
-			}
+		if laubeDetails.Bauklasse == "" {
+			eingaben.melde("Laube: Bauklasse fehlt")
 		}
-
-		if herstellungswert := r.FormValue("laube_herstellungswert"); herstellungswert != "" {
-			if hw, err := strconv.ParseFloat(herstellungswert, 64); err == nil {
-				laubeDetails.HerstellungswertProQM = hw
-			}
+		if eingaben.text("laube_erstellungsjahr") == "" {
+			eingaben.melde("Laube: Erstellungsjahr fehlt")
 		}
-
-		laubeDetails.Bauklasse = r.FormValue("laube_bauklasse")
-
-		// Material und Abschreibung
-		laubeDetails.AbschreibungProzent = 3.0 // Standard für Holzlauben
-		if r.FormValue("laube_material") == "stein" {
+		if eingaben.auswahl("laube_material", "Laube: Material", "holz", "stein") == "stein" {
 			laubeDetails.AbschreibungProzent = 2.0
 		}
-
-		// DATENBANKBASIERTER Bauindex
-		aktuellerBauindex, err := berechnungsService.GetAktuellerBauindex()
-		if err != nil {
-			aktuellerBauindex = fallbackBauindex
-		}
-		laubeDetails.Bauindex = aktuellerBauindex
 
 		// Manuelle Eingabe prüfen
 		if r.FormValue("laube_manuell") == "true" {
 			laubeDetails.ManuellEingegeben = true
 			laubeDetails.Begruendung = r.FormValue("laube_begruendung")
-
-			// Restwert-Prozent verarbeiten
-			if restwertProzent := r.FormValue("laube_restwert_prozent"); restwertProzent != "" {
-				if rp, err := strconv.ParseFloat(restwertProzent, 64); err == nil {
-					if rp > 15.0 {
-						return errors.New("restwert darf maximal 15% betragen")
-					}
-					laubeDetails.RestwertProzent = rp
-				}
+			laubeDetails.RestwertProzent = eingaben.zahl("laube_restwert_prozent", "Laube: Restwert in %")
+			laubeDetails.ManuellZeitwert = eingaben.zahl("laube_manuell_zeitwert", "Laube: fester Zeitwert")
+			laubeDetails.UeberschreitungBestaetigt = r.FormValue("laube_ueberschreitung_bestaetigt") == "true"
+			if eingaben.text("laube_restwert_prozent") == "" && eingaben.text("laube_manuell_zeitwert") == "" {
+				eingaben.melde("Laube: Restwert in %% oder fester Zeitwert fehlt")
 			}
-
-			// Alternativer manueller Zeitwert
-			if manuellZeitwert := r.FormValue("laube_manuell_zeitwert"); manuellZeitwert != "" {
-				if mz, err := strconv.ParseFloat(manuellZeitwert, 64); err == nil {
-					laubeDetails.ManuellZeitwert = mz
-				}
+			for _, fehler := range laubeDetails.ValidiereManuellEingabe() {
+				eingaben.melde("Laube: %s", fehler)
 			}
+		}
 
-			// Validierung der manuellen Eingabe
-			if fehler := laubeDetails.ValidiereManuellEingabe(); len(fehler) > 0 {
-				return errors.New("Validierungsfehler: " + strings.Join(fehler, ", "))
+		// Ohne Herstellungswert ergäbe die Rechnung still 0 €. Nur ein fester
+		// Zeitwert kommt ohne ihn aus.
+		if laubeDetails.ManuellZeitwert > 0 {
+			laubeDetails.HerstellungswertProQM = eingaben.zahl("laube_herstellungswert", "Laube: Herstellungswert")
+		} else {
+			laubeDetails.HerstellungswertProQM = eingaben.pflichtZahl(r.FormValue("laube_herstellungswert"), "Laube: Herstellungswert")
+		}
+
+		// DATENBANKBASIERTER Bauindex
+		if laubeDetails.Bauindex = korrekturBauindex(korrektur); laubeDetails.Bauindex == 0 {
+			laubeDetails.Bauindex, err = berechnungsService.GetAktuellerBauindex()
+			if err != nil {
+				return err
 			}
 		}
 
 		// Laube-Wert berechnen (automatisch oder manuell)
-		laubeWert = wertermittlung.BerechneLaubeWert(laubeDetails, aktuellerBauindex)
+		laubeWert = wertermittlung.BerechneLaubeWert(laubeDetails, laubeDetails.Bauindex)
 		wertermittlung.Details.Laube = laubeDetails
 	}
 
 	// B. SONSTIGE BAULICHKEITEN - vereinfacht
-	var baulichkeitenWert float64 = 0
-	var wegeWert float64 = 0
-
 	// Wege
-	wegeFlaecheValue := parseFloatSafe(r.FormValue("wege_flaeche"))
-	wegeQualitaetValue := parseFloatSafe(r.FormValue("wege_qualitaet"))
+	wegeFlaecheValue := eingaben.zahl("wege_flaeche", "Wege/Terrassen: Fläche")
+	wegeQualitaetValue := 0.0
 	if wegeFlaecheValue > 0 {
-		wegeWert = wegeFlaecheValue * wegeQualitaetValue
-		baulichkeitenWert += wegeWert
+		wegeQualitaetValue = eingaben.preisAuswahl("wege_qualitaet", "Wege/Terrassen: Ausführung", "5", "7.5", "10")
 	}
+	wegeWert := wegeFlaecheValue * wegeQualitaetValue
 
 	// Pforte
+	pforteAktiv := r.FormValue("pforte_vorhanden") == "true"
 	var pforteWert float64 = 0
-	if r.FormValue("pforte_vorhanden") == "true" {
-		if pforteWertStr := r.FormValue("pforte_wert"); pforteWertStr != "" {
-			if wert, err := strconv.ParseFloat(pforteWertStr, 64); err == nil {
-				pforteWert = wert
-			}
-		}
+	if pforteAktiv {
+		pforteWert = eingaben.preisAuswahl("pforte_wert", "Pforte: Ausführung", "50", "75", "100")
 	}
 
 	// Strom- und Wasserversorgung
 	var stromWert float64 = 0
 	var wasserWert float64 = 0
+	stromMaxBetrag := services.HamburgerRichtwerte.StromBetrag
+	stromBeleg := 0.0
 	stromBaujahr := 0
 	stromHerstellungswert := 0.0
 	stromAbschreibungProzent := 3.0
@@ -177,38 +377,27 @@ func handleWertermittlungPostMitService(w http.ResponseWriter, r *http.Request, 
 	stromBewertungsgrund := ""
 
 	if r.FormValue("strom_vorhanden") == "true" {
-		stromVariante := strings.TrimSpace(r.FormValue("strom_variante"))
-		if stromVariante == "" {
-			stromVariante = "ohne_beleg"
-		}
-		switch stromVariante {
+		switch eingaben.auswahl("strom_variante", "Elektroanschluss: Bewertung", "ohne_beleg", "mit_beleg", "manuell_80") {
 		case "manuell_80":
 			stromWert = stromManuellFestwert
 			stromHerstellungswert = stromManuellFestwert
 			stromBewertungsgrund = "manuell_80"
 		case "mit_beleg":
-			belegWert := parseFloatSafe(r.FormValue("strom_rechnung_betrag"))
-			if rechnungsJahr := strings.TrimSpace(r.FormValue("strom_rechnung_jahr")); rechnungsJahr != "" {
-				if jahr, err := strconv.Atoi(rechnungsJahr); err == nil {
-					stromBaujahr = jahr
-				}
-			}
+			stromBeleg = eingaben.zahl("strom_rechnung_betrag", "Elektroanschluss: Rechnungsbetrag")
+			stromBaujahr = eingaben.jahr("strom_rechnung_jahr", "Elektroanschluss: Rechnungsjahr")
 			if stromBaujahr == 0 {
-				stromBaujahr = time.Now().Year()
+				stromBaujahr = bewertungsjahr
 			}
-			stromHerstellungswert = belegWert
-			if stromHerstellungswert > stromMaxBetrag {
-				stromHerstellungswert = stromMaxBetrag
-			}
+			stromHerstellungswert = min(stromBeleg, stromMaxBetrag)
 			stromAbschreibungProzent = 3.0
 			stromBelegVorhanden = true
-			stromWert = berechneStromRestwert(stromHerstellungswert, stromBaujahr, 3.0, 10.0)
+			stromWert = berechneStromRestwert(stromHerstellungswert, stromBaujahr, bewertungsjahr, 3.0, 10.0)
 			stromBewertungsgrund = "belegbasiert"
 		default: // ohne_beleg
 			stromHerstellungswert = stromMaxBetrag / 2 // 950.0
 			laubeJahr := wertermittlung.Details.Laube.Erstellungsjahr
 			if laubeJahr == 0 {
-				laubeJahr = time.Now().Year()
+				laubeJahr = bewertungsjahr
 			}
 			stromBaujahr = laubeJahr
 			laubeAbschreibung := wertermittlung.Details.Laube.AbschreibungProzent
@@ -216,7 +405,7 @@ func handleWertermittlungPostMitService(w http.ResponseWriter, r *http.Request, 
 				laubeAbschreibung = 3.0
 			}
 			stromAbschreibungProzent = laubeAbschreibung
-			stromWert = berechneStromRestwert(stromHerstellungswert, stromBaujahr, laubeAbschreibung, 10.0)
+			stromWert = berechneStromRestwert(stromHerstellungswert, stromBaujahr, bewertungsjahr, laubeAbschreibung, 10.0)
 			stromBewertungsgrund = "ohne_beleg"
 		}
 	}
@@ -225,67 +414,36 @@ func handleWertermittlungPostMitService(w http.ResponseWriter, r *http.Request, 
 		wasserWert = 37.50
 	}
 
-	baulichkeitenWert += pforteWert + stromWert + wasserWert
 	wertermittlung.Details.Baulichkeiten = []models.BaulichkeitDetail{
 		{Typ: "wege", Flaeche: wegeFlaecheValue, Qualitaet: wegeQualitaetValue, Aktiv: wegeFlaecheValue > 0, Restwert: wegeWert},
-		{Typ: "pforte", Herstellungswert: parseFloatSafe(r.FormValue("pforte_wert")), Aktiv: r.FormValue("pforte_vorhanden") == "true", Restwert: pforteWert},
+		{Typ: "pforte", Herstellungswert: pforteWert, Aktiv: pforteAktiv, Restwert: pforteWert},
 		{Typ: "strom", Herstellungswert: stromHerstellungswert, Baujahr: stromBaujahr, Aktiv: r.FormValue("strom_vorhanden") == "true", BelegVorhanden: stromBelegVorhanden, Bewertungsgrund: stromBewertungsgrund, AbschreibungProzent: stromAbschreibungProzent, Restwert: stromWert},
 		{Typ: "wasser", Herstellungswert: 37.50, Aktiv: r.FormValue("wasser_vorhanden") == "true", Restwert: wasserWert},
 	}
 
 	// D. OBSTGEHÖLZE - MIT SERVICE
-	var obstDetails []models.ObstDetail
-	obstID := 1
-
-	if err := r.ParseForm(); err == nil {
-		obstArten := r.Form["obst_art[]"]
-		obstAnzahlen := r.Form["obst_anzahl[]"]
-		obstEinheiten := r.Form["obst_einheit[]"]
-		obstEinzelpreise := r.Form["obst_einzelpreis[]"]
-
-		for i := 0; i < len(obstArten) && i < len(obstAnzahlen); i++ {
-			if obstArten[i] == "" {
-				continue
-			}
-
-			anzahl, _ := strconv.ParseFloat(obstAnzahlen[i], 64)
-			einzelpreis, _ := strconv.ParseFloat(obstEinzelpreise[i], 64)
-
-			if anzahl > 0 && einzelpreis > 0 {
-				// DATENBANKBASIERTE Kategorie-Ermittlung
-				preisInfo, err := berechnungsService.GetObstartPreis(obstArten[i])
-				kategorie := "E1" // Default
-				if err == nil {
-					kategorie = preisInfo.Kategorie
-				}
-
-				einheit := "Stück"
-				if i < len(obstEinheiten) {
-					einheit = obstEinheiten[i]
-				}
-
-				obstDetail := models.ObstDetail{
-					ID:          obstID,
-					Kategorie:   kategorie,
-					Art:         obstArten[i],
-					Anzahl:      int(anzahl),
-					Einheit:     einheit,
-					EinzelPreis: einzelpreis,
-					GesamtWert:  anzahl * einzelpreis,
-				}
-
-				obstDetails = append(obstDetails, obstDetail)
-				obstID++
-			}
+	obstDetails := eingaben.obstZeilen()
+	for i := range obstDetails {
+		// DATENBANKBASIERTE Kategorie-Ermittlung
+		preisInfo, err := berechnungsService.GetObstartPreis(obstDetails[i].Art)
+		if lesefehler(err) != nil {
+			return fmt.Errorf("die Obstarten sind nicht lesbar: %w", err)
+		}
+		obstDetails[i].Kategorie = "E1" // Default
+		if err == nil {
+			obstDetails[i].Kategorie = preisInfo.Kategorie
 		}
 	}
-
 	wertermittlung.Details.Obst = obstDetails
 
 	// E. GEMÜSE - MIT SERVICE
-	einzelpflanzen, _ := strconv.Atoi(r.FormValue("gemuese_einzelpflanzen_anzahl"))
-	reihenMeter, _ := strconv.ParseFloat(r.FormValue("gemuese_reihen_meter"), 64)
-	kraeuterFlaeche, _ := strconv.ParseFloat(r.FormValue("kraeuter_flaeche"), 64)
+	einzelpflanzenZahl := eingaben.zahl("gemuese_einzelpflanzen_anzahl", "Gemüse: Einzelpflanzen")
+	einzelpflanzen := int(einzelpflanzenZahl)
+	if float64(einzelpflanzen) != einzelpflanzenZahl {
+		eingaben.melde("Gemüse: Einzelpflanzen muss eine ganze Zahl sein")
+	}
+	reihenMeter := eingaben.zahl("gemuese_reihen_meter", "Gemüse: Reihenpflanzungen")
+	kraeuterFlaeche := eingaben.zahl("kraeuter_flaeche", "Kräuter: Fläche")
 	wertermittlung.Details.Gemuese = []models.GemuseDetail{
 		{Art: "G1", Menge: float64(einzelpflanzen)},
 		{Art: "G2", Menge: reihenMeter},
@@ -293,30 +451,19 @@ func handleWertermittlungPostMitService(w http.ResponseWriter, r *http.Request, 
 	}
 
 	// F. ZIERANPFLANZUNGEN - MIT SERVICE
-	zierEintraege := map[string]float64{
-		"F1": parseFloatSafe(r.FormValue("zier_f1")),
-		"F2": parseFloatSafe(r.FormValue("zier_f2")),
-		"F3": parseFloatSafe(r.FormValue("zier_f3")),
-		"F4": parseFloatSafe(r.FormValue("zier_f4")),
-		"F8": parseFloatSafe(r.FormValue("rasen")),
+	zier := models.ZierDetail{
+		F1:           eingaben.zahl("zier_f1", "Zieranpflanzungen F1"),
+		F2:           eingaben.zahl("zier_f2", "Zieranpflanzungen F2"),
+		F3:           eingaben.zahl("zier_f3", "Zieranpflanzungen F3"),
+		F4:           eingaben.zahl("zier_f4", "Zieranpflanzungen F4"),
+		F8:           eingaben.zahl("rasen", "Rasenflächen F8"),
+		TeichFlaeche: eingaben.zahl("teich_flaeche", "Gartenteich: Fläche"),
+		TeichTyp:     eingaben.auswahl("teich_typ", "Gartenteich: Art", "F5", "F6", "F7"),
 	}
+	wertermittlung.Details.Zier = zier
 
-	// Gartenteich
-	if teichFlaeche := parseFloatSafe(r.FormValue("teich_flaeche")); teichFlaeche > 0 {
-		if teichFlaeche > 15 {
-			teichFlaeche = 15 // Max 15 m²
-		}
-		teichTyp := r.FormValue("teich_typ")
-		zierEintraege[teichTyp] = teichFlaeche
-	}
-	wertermittlung.Details.Zier = models.ZierDetail{
-		F1:           zierEintraege["F1"],
-		F2:           zierEintraege["F2"],
-		F3:           zierEintraege["F3"],
-		F4:           zierEintraege["F4"],
-		F8:           zierEintraege["F8"],
-		TeichFlaeche: parseFloatSafe(r.FormValue("teich_flaeche")),
-		TeichTyp:     r.FormValue("teich_typ"),
+	if len(eingaben.fehler) > 0 {
+		return errors.New(strings.Join(eingaben.fehler, "; "))
 	}
 
 	// GESAMTE WERTERMITTLUNG MIT SERVICE BERECHNEN
@@ -324,7 +471,11 @@ func handleWertermittlungPostMitService(w http.ResponseWriter, r *http.Request, 
 		laubeWert, wegeWert, pforteWert, stromWert, wasserWert,
 		obstDetails,
 		einzelpflanzen, reihenMeter, kraeuterFlaeche,
-		zierEintraege)
+		map[string]float64{
+			"F1": zier.F1, "F2": zier.F2, "F3": zier.F3, "F4": zier.F4, "F8": zier.F8,
+			// Bewertet werden höchstens 15 m² Teich.
+			zier.TeichTyp: min(zier.TeichFlaeche, services.HamburgerRichtwerte.TeichFlaeche),
+		})
 
 	if err != nil {
 		return err
@@ -338,16 +489,52 @@ func handleWertermittlungPostMitService(w http.ResponseWriter, r *http.Request, 
 	wertermittlung.ZierWert = berechnet.ZierWert
 	wertermittlung.GesamtWert = berechnet.GesamtWert
 
+	// Überschreitungen der Richtwerte werden nicht abgelehnt, sondern im
+	// Protokoll und im Audit-Log festgehalten (Eigentümer-Entscheidung).
+	wertermittlung.Details.Hinweise, err = berechnungsService.RichtwertHinweise(wertermittlung.Details, stromBeleg, parzelle.Groesse)
+	if err != nil {
+		return err
+	}
+
 	// Speichern
-	return wertermittlung.Save()
+	if err := wertermittlung.Save(); err != nil {
+		// Doppelter Klick: Derselbe Vorgang ist bereits gespeichert.
+		if gespeichert, pruefErr := models.WertermittlungGespeichert(wertermittlung.Vorgang); pruefErr == nil && gespeichert {
+			return nil
+		}
+		return err
+	}
+	if korrektur != nil {
+		writeAudit(r, "WERTERMITTLUNG_KORRIGIERT",
+			fmt.Sprintf("Wertermittlung %d vom %s, Parzelle %s", korrektur.ID, korrektur.Datum.Format("02.01.2006"), parzelle.Nummer), korrektur, wertermittlung)
+	}
+	if hinweise := wertermittlung.Details.Hinweise; len(hinweise) > 0 {
+		writeAudit(r, "WERTERMITTLUNG_RICHTWERT_UEBERSCHRITTEN",
+			fmt.Sprintf("Wertermittlung %d, Parzelle %s: %s", wertermittlung.ID, parzelle.Nummer, strings.Join(hinweise, "; ")), nil, hinweise)
+	}
+	return nil
 }
 
-// wertermittlungFuncMap liefert die Template-Funktionen, die sowohl die
-// normale Anzeige (handleWertermittlungGet) als auch die Fehler-Neuanzeige
-// nach einem gescheiterten Speicherversuch (renderWertermittlungFehler)
-// benötigen.
-func wertermittlungFuncMap() template.FuncMap {
+// wertermittlungFuncMap liefert die Template-Funktionen der Wertermittlung.
+// form sind die abgeschickten Eingaben nach einem gescheiterten Speicherversuch,
+// sonst nil.
+func wertermittlungFuncMap(form url.Values) template.FuncMap {
 	return template.FuncMap{
+		// feld liefert den Inhalt eines Formularfelds: nach einem
+		// Speicherversuch unverändert die Eingabe, auch eine abgelehnte, sonst
+		// den gespeicherten Wert. Nicht erfasste Zahlen (0) bleiben leer.
+		"feld": func(name string, gespeichert interface{}) string {
+			if form != nil {
+				return form.Get(name)
+			}
+			switch wert := gespeichert.(type) {
+			case float64:
+				return zahlFuerFeld(wert)
+			case int:
+				return zahlFuerFeld(float64(wert))
+			}
+			return fmt.Sprint(gespeichert)
+		},
 		"div": func(a, b float64) float64 {
 			if b == 0 {
 				return 0
@@ -382,214 +569,116 @@ func wertermittlungFuncMap() template.FuncMap {
 	}
 }
 
-func handleWertermittlungGet(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle) {
+// zahlFuerFeld schreibt eine Zahl ungerundet für ein Eingabefeld.
+func zahlFuerFeld(wert float64) string {
+	if wert == 0 {
+		return ""
+	}
+	return strconv.FormatFloat(wert, 'f', -1, 64)
+}
+
+// korrekturBauindex liefert den Bauindex, mit dem eine zu korrigierende
+// Wertermittlung gerechnet wurde, 0 wenn es keinen gibt.
+func korrekturBauindex(korrektur *models.Wertermittlung) float64 {
+	if korrektur == nil {
+		return 0
+	}
+	return korrektur.Details.Laube.Bauindex
+}
+
+func handleWertermittlungGet(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle, korrektur *models.Wertermittlung) {
+	if korrektur != nil {
+		renderWertermittlungForm(w, r, parzelle, korrektur, korrektur, "")
+		return
+	}
 	// Bestehende Wertermittlung laden falls vorhanden
-	wertermittlung, _ := models.GetWertermittlungByParzelleID(parzelle.ID)
+	wertermittlung, err := models.GetWertermittlungByParzelleID(parzelle.ID)
+	if lesefehler(err) != nil {
+		renderLadefehler(w, r, err, "")
+		return
+	}
+	renderWertermittlungForm(w, r, parzelle, wertermittlung, nil, "")
+}
+
+// renderWertermittlungForm zeigt das Formular mit der gespeicherten
+// Wertermittlung (nil, wenn es noch keine gibt) oder, mit errMsg, nach einem
+// gescheiterten Speicherversuch mit genau den abgeschickten Eingaben. korrektur
+// ist die ausdrücklich zur Korrektur gewählte Wertermittlung, sonst nil.
+func renderWertermittlungForm(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle, wertermittlung, korrektur *models.Wertermittlung, errMsg string) {
+	var form url.Values
+	if errMsg != "" {
+		form = r.Form
+	}
+
+	eingabe := models.Wertermittlung{}
+	if wertermittlung != nil {
+		eingabe = *wertermittlung
+	}
+	obst := obstEingaben(form)
+	for i, o := range eingabe.Details.Obst {
+		obst = append(obst, obstEingabe{ID: i + 1, Art: o.Art, Anzahl: zahlFuerFeld(o.Anzahl), Einheit: o.Einheit, EinzelPreis: zahlFuerFeld(o.EinzelPreis)})
+	}
+	for i := range obst {
+		// Wie im Skript: Menge mal Preis der Zeile, unlesbare Angaben zählen 0.
+		anzahl, _ := services.ParseLocalizedFloat(obst[i].Anzahl)
+		preis, _ := services.ParseLocalizedFloat(obst[i].EinzelPreis)
+		obst[i].Gesamt = fmt.Sprintf("%.2f", anzahl*preis)
+	}
+
+	// Kennung und Version stammen nach einem Fehler aus dem Formular: Eine
+	// veraltete Korrektur bleibt veraltet, bis sie neu geöffnet wird.
+	formularID, version, bewertungsjahr := rand.Text(), "", time.Now().Year()
+	var voraussetzungen []string
+	if korrektur != nil {
+		version, bewertungsjahr = strconv.Itoa(korrektur.Version), korrektur.Bewertungsjahr()
+		voraussetzungen = korrektur.Details.Voraussetzungen
+	} else {
+		inspektion, err := aktuelleInspektion(parzelle)
+		if err != nil {
+			renderLadefehler(w, r, err, "")
+			return
+		}
+		voraussetzungen = fehlendeVoraussetzungen(parzelle, inspektion)
+	}
+	if form != nil {
+		formularID, version = form.Get("formular_id"), form.Get("korrektur_version")
+	}
 
 	// Template laden und ausführen
-	tmpl, err := LoadTemplateWithFuncs(wertermittlungFuncMap(), "templates/layout.html", "templates/wertermittlung.html")
+	tmpl, err := LoadTemplateWithFuncs(wertermittlungFuncMap(form), "templates/layout.html", "templates/wertermittlung.html")
 	if err != nil {
 		log.Printf("Template Parse Error: %v", err)
 		http.Error(w, "Template-Fehler", http.StatusInternalServerError)
 		return
 	}
 
-	data := map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":             "Wertermittlung - Parzelle " + parzelle.Nummer,
 		"Parzelle":          parzelle,
 		"Wertermittlung":    wertermittlung,
-		"BauindexTabelle":   models.BauindexTabelle,
+		"Eingabe":           eingabe,
+		"ObstEingaben":      obst,
+		"Korrektur":         korrektur,
+		"KorrekturVersion":  version,
+		"FormularID":        formularID,
+		"Voraussetzungen":   voraussetzungen,
+		"Bewertungsjahr":    bewertungsjahr,
+		"KorrekturBauindex": korrekturBauindex(korrektur),
+		"Richtwerte":        services.HamburgerRichtwerte,
+		"FruehestesJahr":    fruehestesJahr,
 		"ParzellenBasePath": parzellenBasePath(r),
-	}
-
-	err = tmpl.ExecuteTemplate(w, "layout.html", data)
-	if err != nil {
-		log.Printf("Template Execute Error: %v", err)
-		http.Error(w, "Template-Rendering-Fehler: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
+		"Error":             errMsg,
+	}))
 }
 
-// renderWertermittlungFehler zeigt das Wertermittlung-Formular nach einem
-// gescheiterten Speicherversuch erneut an, statt die Nutzerin/den Nutzer mit
-// http.Error aus dem Layout zu werfen. Die skalaren Felder (Laube, B/C/E/F)
-// werden best-effort aus r.Form rekonstruiert, damit nicht alles neu
-// eingegeben werden muss; siehe wertermittlungFromForm.
-func renderWertermittlungFehler(w http.ResponseWriter, r *http.Request, parzelle *models.Parzelle, formErr error) {
-	berechnungsService := services.NewBerechnungsService(models.DB)
-	aktuellerBauindex, err := berechnungsService.GetAktuellerBauindex()
-	if err != nil {
-		aktuellerBauindex = fallbackBauindex
-	}
-
-	wertermittlung := wertermittlungFromForm(r, parzelle.ID, aktuellerBauindex)
-
-	tmpl, tmplErr := LoadTemplateWithFuncs(wertermittlungFuncMap(), "templates/layout.html", "templates/wertermittlung.html")
-	if tmplErr != nil {
-		log.Printf("Template Parse Error: %v", tmplErr)
-		http.Error(w, "Template-Fehler", http.StatusInternalServerError)
-		return
-	}
-
-	data := map[string]interface{}{
-		"Title":             "Wertermittlung - Parzelle " + parzelle.Nummer,
-		"Parzelle":          parzelle,
-		"Wertermittlung":    wertermittlung,
-		"BauindexTabelle":   models.BauindexTabelle,
-		"ParzellenBasePath": parzellenBasePath(r),
-		"Error":             "Die Wertermittlung konnte nicht gespeichert werden: " + formErr.Error(),
-	}
-
-	if execErr := tmpl.ExecuteTemplate(w, "layout.html", data); execErr != nil {
-		log.Printf("Template Execute Error: %v", execErr)
-	}
-}
-
-// wertermittlungFromForm rekonstruiert eine Wertermittlung best-effort aus
-// r.Form, um das Formular nach einem Speicherfehler mit den bereits
-// eingegebenen Werten erneut anzuzeigen, statt die Nutzerin/den Nutzer alles
-// neu eingeben zu lassen. Es liest dieselben Feldnamen wie
-// handleWertermittlungPostMitService, validiert dabei aber nichts - diese
-// Rekonstruktion dient ausschließlich der Anzeige, nie dem Speichern.
-func wertermittlungFromForm(r *http.Request, parzelleID int, aktuellerBauindex float64) *models.Wertermittlung {
-	w := &models.Wertermittlung{ParzelleID: parzelleID, Datum: time.Now()}
-
-	// A. Laube
-	if r.FormValue("laube_vorhanden") == "true" {
-		laube := models.LaubeDetails{}
-		if jahr, err := strconv.Atoi(r.FormValue("laube_erstellungsjahr")); err == nil {
-			laube.Erstellungsjahr = jahr
-		}
-		laube.Grundflaeche = parseFloatSafe(r.FormValue("laube_grundflaeche"))
-		laube.HerstellungswertProQM = parseFloatSafe(r.FormValue("laube_herstellungswert"))
-		laube.Bauklasse = r.FormValue("laube_bauklasse")
-		laube.AbschreibungProzent = 3.0
-		if r.FormValue("laube_material") == "stein" {
-			laube.AbschreibungProzent = 2.0
-		}
-		laube.Bauindex = aktuellerBauindex
-
-		if r.FormValue("laube_manuell") == "true" {
-			laube.ManuellEingegeben = true
-			laube.Begruendung = r.FormValue("laube_begruendung")
-			laube.RestwertProzent = parseFloatSafe(r.FormValue("laube_restwert_prozent"))
-			laube.ManuellZeitwert = parseFloatSafe(r.FormValue("laube_manuell_zeitwert"))
-		}
-		w.Details.Laube = laube
-	}
-
-	// B. Wege + Pforte
-	wegeFlaeche := parseFloatSafe(r.FormValue("wege_flaeche"))
-	wegeQualitaet := parseFloatSafe(r.FormValue("wege_qualitaet"))
-	pforteAktiv := r.FormValue("pforte_vorhanden") == "true"
-	pforteWert := parseFloatSafe(r.FormValue("pforte_wert"))
-
-	// C. Strom + Wasser
-	stromAktiv := r.FormValue("strom_vorhanden") == "true"
-	stromVariante := strings.TrimSpace(r.FormValue("strom_variante"))
-	if stromVariante == "" {
-		stromVariante = "ohne_beleg"
-	}
-	stromHerstellungswert := 0.0
-	stromBaujahr := 0
-	stromBewertungsgrund := stromVariante
-	switch stromVariante {
-	case "manuell_80":
-		stromHerstellungswert = stromManuellFestwert
-	case "mit_beleg":
-		stromBewertungsgrund = "belegbasiert"
-		stromHerstellungswert = parseFloatSafe(r.FormValue("strom_rechnung_betrag"))
-		if jahr, err := strconv.Atoi(strings.TrimSpace(r.FormValue("strom_rechnung_jahr"))); err == nil {
-			stromBaujahr = jahr
-		}
-	default: // ohne_beleg
-		stromHerstellungswert = stromMaxBetrag / 2
-		stromBaujahr = w.Details.Laube.Erstellungsjahr
-		if stromBaujahr == 0 {
-			stromBaujahr = time.Now().Year()
-		}
-	}
-
-	wasserAktiv := r.FormValue("wasser_vorhanden") == "true"
-
-	w.Details.Baulichkeiten = []models.BaulichkeitDetail{
-		{Typ: "wege", Flaeche: wegeFlaeche, Qualitaet: wegeQualitaet, Aktiv: wegeFlaeche > 0},
-		{Typ: "pforte", Herstellungswert: pforteWert, Aktiv: pforteAktiv},
-		{Typ: "strom", Herstellungswert: stromHerstellungswert, Baujahr: stromBaujahr, Aktiv: stromAktiv, Bewertungsgrund: stromBewertungsgrund},
-		{Typ: "wasser", Herstellungswert: 37.50, Aktiv: wasserAktiv},
-	}
-
-	// D. Obstgehölze (best effort; Kategorie wird erst beim erneuten Speichern
-	// über den Berechnungs-Service neu ermittelt, hier für die Anzeige nicht nötig)
-	if err := r.ParseForm(); err == nil {
-		obstArten := r.Form["obst_art[]"]
-		obstAnzahlen := r.Form["obst_anzahl[]"]
-		obstEinheiten := r.Form["obst_einheit[]"]
-		obstEinzelpreise := r.Form["obst_einzelpreis[]"]
-
-		var obstDetails []models.ObstDetail
-		obstID := 1
-		for i := 0; i < len(obstArten) && i < len(obstAnzahlen); i++ {
-			if obstArten[i] == "" {
-				continue
-			}
-			anzahl, _ := strconv.ParseFloat(obstAnzahlen[i], 64)
-			var einzelpreis float64
-			if i < len(obstEinzelpreise) {
-				einzelpreis, _ = strconv.ParseFloat(obstEinzelpreise[i], 64)
-			}
-			if anzahl <= 0 || einzelpreis <= 0 {
-				continue
-			}
-			einheit := "Stück"
-			if i < len(obstEinheiten) {
-				einheit = obstEinheiten[i]
-			}
-			obstDetails = append(obstDetails, models.ObstDetail{
-				ID:          obstID,
-				Art:         obstArten[i],
-				Anzahl:      int(anzahl),
-				Einheit:     einheit,
-				EinzelPreis: einzelpreis,
-				GesamtWert:  anzahl * einzelpreis,
-			})
-			obstID++
-		}
-		w.Details.Obst = obstDetails
-	}
-
-	// E. Gemüse
-	einzelpflanzen, _ := strconv.Atoi(r.FormValue("gemuese_einzelpflanzen_anzahl"))
-	reihenMeter := parseFloatSafe(r.FormValue("gemuese_reihen_meter"))
-	kraeuterFlaeche := parseFloatSafe(r.FormValue("kraeuter_flaeche"))
-	w.Details.Gemuese = []models.GemuseDetail{
-		{Art: "G1", Menge: float64(einzelpflanzen)},
-		{Art: "G2", Menge: reihenMeter},
-		{Art: "E9", Menge: kraeuterFlaeche},
-	}
-
-	// F. Zieranpflanzungen
-	w.Details.Zier = models.ZierDetail{
-		F1:           parseFloatSafe(r.FormValue("zier_f1")),
-		F2:           parseFloatSafe(r.FormValue("zier_f2")),
-		F3:           parseFloatSafe(r.FormValue("zier_f3")),
-		F4:           parseFloatSafe(r.FormValue("zier_f4")),
-		F8:           parseFloatSafe(r.FormValue("rasen")),
-		TeichFlaeche: parseFloatSafe(r.FormValue("teich_flaeche")),
-		TeichTyp:     r.FormValue("teich_typ"),
-	}
-
-	return w
-}
-
-func berechneStromRestwert(herstellungswert float64, baujahr int, abschreibungProzent float64, minRestwertProzent float64) float64 {
+func berechneStromRestwert(herstellungswert float64, baujahr, bewertungsjahr int, abschreibungProzent float64, minRestwertProzent float64) float64 {
 	if herstellungswert <= 0 {
 		return 0
 	}
 	if baujahr <= 0 {
 		return herstellungswert * 0.5
 	}
-	alter := time.Now().Year() - baujahr
+	alter := bewertungsjahr - baujahr
 	abschreibung := float64(alter) * abschreibungProzent / 100
 	if abschreibung > 1.0 {
 		abschreibung = 1.0
@@ -605,15 +694,6 @@ func berechneStromRestwert(herstellungswert float64, baujahr int, abschreibungPr
 		}
 	}
 	return restwert
-}
-
-// Hilfsfunktion
-func parseFloatSafe(s string) float64 {
-	if s == "" {
-		return 0
-	}
-	f, _ := strconv.ParseFloat(s, 64)
-	return f
 }
 
 // Update the ProtokollHandler in wertermittlung_handler.go to handle both types
@@ -637,18 +717,18 @@ func ProtokollHandler(w http.ResponseWriter, r *http.Request) {
 func generateWertermittlungPDF(w http.ResponseWriter, r *http.Request, id int) {
 	wertermittlung, err := models.GetWertermittlungByID(id)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Wertermittlung wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Wertermittlung wurde nicht gefunden.")
 		return
 	}
 
 	parzelle, err := models.GetParzelleByID(wertermittlung.ParzelleID)
 	if err != nil {
-		RenderErrorPage(w, r, http.StatusNotFound, "Nicht gefunden", "Diese Parzelle wurde nicht gefunden.", parzellenBasePath(r))
+		renderLadefehler(w, r, err, "Diese Parzelle wurde nicht gefunden.")
 		return
 	}
 
 	pdf := gofpdf.New("P", "mm", "A4", "")
-	tr := pdf.UnicodeTranslatorFromDescriptor("")
+	tr := services.PDFTranslator(pdf)
 
 	// Footer-Funktion registrieren
 	pdf.SetFooterFunc(func() {
@@ -697,9 +777,7 @@ func generateWertermittlungPDF(w http.ResponseWriter, r *http.Request, id int) {
 
 	pdf.SetFont("Arial", "B", 9)
 	pdf.SetXY(leftX+3, 41)
-	pdf.Cell(22, 5, tr("Pächter:"))
-	pdf.SetFont("Arial", "", 9)
-	pdf.Cell(65, 5, tr(parzelle.PaechterName))
+	pdfPaechter(pdf, tr, wertermittlung.Paechter)
 
 	// Rechte Spalte
 	pdf.SetFont("Arial", "B", 9)
@@ -1060,7 +1138,7 @@ func generateWertermittlungPDF(w http.ResponseWriter, r *http.Request, id int) {
 			pdf.SetFont("Arial", "", 10)
 			pdf.SetTextColor(35, 35, 35)
 			pdf.CellFormat(85, 7, tr("  ")+tr(obst.Art), "1", 0, "L", true, 0, "")
-			pdf.CellFormat(35, 7, tr(fmt.Sprintf("%d %s", obst.Anzahl, obst.Einheit)), "1", 0, "C", true, 0, "")
+			pdf.CellFormat(35, 7, tr(strings.ReplaceAll(strconv.FormatFloat(obst.Anzahl, 'f', -1, 64), ".", ",")+" "+obst.Einheit), "1", 0, "C", true, 0, "")
 			pdf.CellFormat(35, 7, tr(fmt.Sprintf("%.2f €", obst.EinzelPreis)), "1", 0, "R", true, 0, "")
 			pdf.CellFormat(35, 7, tr(fmt.Sprintf("%.2f €", obst.GesamtWert)), "1", 1, "R", true, 0, "")
 			obstUebertrag += obst.GesamtWert
@@ -1068,151 +1146,127 @@ func generateWertermittlungPDF(w http.ResponseWriter, r *http.Request, id int) {
 		}
 	}
 
-	// ── Unterschriften-Block ───────────────────────────────────────
-	// Kompakter 5-Linien-Platzhalter auf aktueller Seite, wenn genug Platz vorhanden,
-	// sonst vollständiger Block auf neuer Seite.
-	const kompaktSignaturHoehe = 90.0
-	if pdf.GetY()+kompaktSignaturHoehe <= pageBreakY {
-		// ── Kompakter Unterschriften-Block (5 Linien) ──────────────
+	// ── Fehlende Voraussetzungen und überschrittene Richtwerte ─────
+	for _, block := range []struct {
+		titel     string
+		eintraege []string
+	}{
+		{"Fehlende Voraussetzungen bei der Wertermittlung", wertermittlung.Details.Voraussetzungen},
+		{"Abweichungen von den Richtwerten", wertermittlung.Details.Hinweise},
+	} {
+		if len(block.eintraege) == 0 {
+			continue
+		}
 		pdf.Ln(5)
+		if pdf.GetY()+25 > pageBreakY {
+			pdf.AddPage()
+		}
 		pdf.SetFont("Arial", "B", 11)
 		pdf.SetTextColor(35, 84, 133)
-		pdf.Cell(pageW, 6, tr("Wertermittlungskommission"))
-		pdf.SetDrawColor(35, 84, 133)
-		yLine := pdf.GetY() + 7
-		pdf.Line(leftX, yLine, leftX+pageW, yLine)
-		pdf.SetDrawColor(180, 195, 210)
-		pdf.Ln(12)
-
-		// "Hamburg, den ___" Zeile
+		pdf.Cell(pageW, 6, tr(block.titel))
+		pdf.Ln(7)
 		pdf.SetFont("Arial", "", 10)
 		pdf.SetTextColor(35, 35, 35)
-		pdf.SetXY(leftX, pdf.GetY())
-		pdf.Cell(60, 6, tr("Hamburg, den"))
-		pdf.SetDrawColor(80, 80, 80)
-		pdf.Line(leftX+35, pdf.GetY()+5, leftX+120, pdf.GetY()+5)
-		pdf.Ln(15)
-
-		// Drei Unterschrift-Zeilen für Wertermittler
-		wertermittlerY := pdf.GetY()
-		colW := 55.0
-		gap := 10.0
-		for i := 0; i < 3; i++ {
-			x := leftX + float64(i)*(colW+gap)
-			pdf.Line(x, wertermittlerY, x+colW, wertermittlerY)
-			pdf.SetXY(x, wertermittlerY+5)
-			pdf.SetFont("Arial", "", 8)
-			pdf.SetTextColor(80, 80, 80)
-			pdf.Cell(colW, 4, tr(fmt.Sprintf("Wertermittler/in %d", i+1)))
-		}
-		pdf.SetY(wertermittlerY + 22)
-
-		// Stempel-Feld links, Unterschrift Vorsitzende/r rechts
-		stempelY := pdf.GetY()
-		pdf.SetDrawColor(150, 150, 150)
-		pdf.Rect(leftX, stempelY, 60, 25, "D")
-		pdf.SetFont("Arial", "I", 8)
-		pdf.SetTextColor(150, 150, 150)
-		pdf.SetXY(leftX+2, stempelY+9)
-		pdf.Cell(56, 5, tr("Vereins-Stempel"))
-		pdf.SetDrawColor(80, 80, 80)
-		pdf.Line(leftX+75, stempelY+20, leftX+180, stempelY+20)
-		pdf.SetFont("Arial", "", 8)
-		pdf.SetTextColor(80, 80, 80)
-		pdf.SetXY(leftX+75, stempelY+25)
-		pdf.Cell(105, 4, tr("Datum, Unterschrift Vorsitzende/r"))
-	} else {
-		// ── Vollständiger Unterschriften-Block auf neuer Seite ─────
-		pdf.AddPage()
-		pdf.Ln(5)
-
-		// Abschnitt: Wertermittlungskommission + drei Unterschriften
-		pdf.SetFont("Arial", "B", 11)
-		pdf.SetTextColor(35, 84, 133)
-		pdf.Cell(pageW, 6, tr("Wertermittlungskommission"))
-		pdf.SetDrawColor(35, 84, 133)
-		yLine := pdf.GetY() + 7
-		pdf.Line(leftX, yLine, leftX+pageW, yLine)
-		pdf.SetDrawColor(180, 195, 210)
-		pdf.Ln(12)
-
-		// "Hamburg, den ___" Zeile
-		pdf.SetFont("Arial", "", 10)
-		pdf.SetTextColor(35, 35, 35)
-		pdf.SetXY(leftX, pdf.GetY())
-		pdf.Cell(60, 6, tr("Hamburg, den"))
-		pdf.SetDrawColor(80, 80, 80)
-		pdf.Line(leftX+35, pdf.GetY()+5, leftX+120, pdf.GetY()+5)
-		pdf.Ln(15)
-
-		// Drei Unterschrift-Zeilen für Wertermittler
-		wertermittlerY := pdf.GetY()
-		lineSpacing := 20.0
-		colW := 55.0
-		gap := 10.0
-
-		for i := 0; i < 3; i++ {
-			x := leftX + float64(i)*(colW+gap)
-			pdf.Line(x, wertermittlerY, x+colW, wertermittlerY)
-			pdf.SetXY(x, wertermittlerY+5)
-			pdf.SetFont("Arial", "", 8)
-			pdf.SetTextColor(80, 80, 80)
-			pdf.Cell(colW, 4, tr(fmt.Sprintf("Wertermittler/in %d", i+1)))
-		}
-		pdf.Ln(lineSpacing)
-
-		// Rechtlicher Hinweis-Block
-		pdf.Ln(5)
-		pdf.SetFont("Arial", "I", 9)
-		pdf.SetTextColor(60, 60, 60)
-		hinweisText := wertermittlungHinweisText
-		pdf.MultiCell(pageW, 5, tr(hinweisText), "1", "", false)
-		pdf.Ln(8)
-
-		// "Ich erkläre mich einverstanden" + Vereinsstempel + Vorsitzende/r
-		pdf.SetFont("Arial", "", 10)
-		pdf.SetTextColor(35, 35, 35)
-		pdf.MultiCell(pageW, 5, tr("Ich erkläre mich der vorstehenden Wertermittlung einverstanden."), "", "", false)
-		pdf.Ln(6)
-
-		// Stempel-Feld links, Unterschrift Vorsitzende/r rechts
-		stempelY := pdf.GetY()
-		pdf.SetDrawColor(150, 150, 150)
-		pdf.Rect(leftX, stempelY, 60, 25, "D")
-		pdf.SetFont("Arial", "I", 8)
-		pdf.SetTextColor(150, 150, 150)
-		pdf.SetXY(leftX+2, stempelY+9)
-		pdf.Cell(56, 5, tr("Vereins-Stempel"))
-		pdf.SetDrawColor(80, 80, 80)
-		pdf.Line(leftX+75, stempelY+24, leftX+180, stempelY+24)
-		pdf.SetFont("Arial", "", 8)
-		pdf.SetTextColor(80, 80, 80)
-		pdf.SetXY(leftX+75, stempelY+29)
-		pdf.Cell(105, 4, tr("Datum, Unterschrift Vorsitzende/r"))
-		pdf.SetY(stempelY + 35)
-
-		// "Ich habe die Wertermittlung ..." Text
-		pdf.Ln(5)
-		pdf.SetFont("Arial", "", 10)
-		pdf.SetTextColor(35, 35, 35)
-		empfangText := wertermittlungEmpfangText
-		pdf.MultiCell(pageW, 5, tr(empfangText), "", "", false)
-		pdf.Ln(10)
-
-		// Unterschriftszeilen: scheidende/r Pächter/in + Nachfolgepächter/in
-		paechterSignY := pdf.GetY()
-		paechterColW := 85.0
-		paechterGap := 20.0
-		pdf.SetDrawColor(80, 80, 80)
-		pdf.Line(leftX, paechterSignY, leftX+paechterColW, paechterSignY)
-		pdf.Line(leftX+paechterColW+paechterGap, paechterSignY, leftX+paechterColW+paechterGap+paechterColW, paechterSignY)
-		pdf.SetFont("Arial", "", 8)
-		pdf.SetTextColor(80, 80, 80)
-		pdf.SetXY(leftX, paechterSignY+5)
-		pdf.Cell(paechterColW, 4, tr("Datum, Unterschrift, scheidende/r Pächter/in"))
-		pdf.SetXY(leftX+paechterColW+paechterGap, paechterSignY+5)
-		pdf.Cell(paechterColW, 4, tr("Datum, Unterschrift, Nachfolgepächter/in"))
+		pdf.SetFillColor(255, 243, 205)
+		pdf.MultiCell(pageW, 6, tr("- "+strings.Join(block.eintraege, "\n- ")), "1", "L", true)
 	}
+
+	// ── Unterschriften-Block ───────────────────────────────────────
+	// Immer vollständig: Einspruchshinweis, Erklärungen und alle
+	// Unterschriften. Reicht der Platz nicht, beginnt der Block auf einer
+	// neuen Seite, damit er nicht zerrissen wird.
+	const unterschriftenHoehe = 180.0
+	if pdf.GetY()+unterschriftenHoehe > pageBreakY {
+		pdf.AddPage()
+	}
+	pdf.Ln(5)
+
+	// Abschnitt: Wertermittlungskommission + drei Unterschriften
+	pdf.SetFont("Arial", "B", 11)
+	pdf.SetTextColor(35, 84, 133)
+	pdf.Cell(pageW, 6, tr("Wertermittlungskommission"))
+	pdf.SetDrawColor(35, 84, 133)
+	yLine := pdf.GetY() + 7
+	pdf.Line(leftX, yLine, leftX+pageW, yLine)
+	pdf.SetDrawColor(180, 195, 210)
+	pdf.Ln(12)
+
+	// "Hamburg, den ___" Zeile
+	pdf.SetFont("Arial", "", 10)
+	pdf.SetTextColor(35, 35, 35)
+	pdf.SetXY(leftX, pdf.GetY())
+	pdf.Cell(60, 6, tr("Hamburg, den"))
+	pdf.SetDrawColor(80, 80, 80)
+	pdf.Line(leftX+35, pdf.GetY()+5, leftX+120, pdf.GetY()+5)
+	pdf.Ln(15)
+
+	// Drei Unterschrift-Zeilen für Wertermittler
+	wertermittlerY := pdf.GetY()
+	lineSpacing := 20.0
+	colW := 55.0
+	gap := 10.0
+
+	for i := 0; i < 3; i++ {
+		x := leftX + float64(i)*(colW+gap)
+		pdf.Line(x, wertermittlerY, x+colW, wertermittlerY)
+		pdf.SetXY(x, wertermittlerY+5)
+		pdf.SetFont("Arial", "", 8)
+		pdf.SetTextColor(80, 80, 80)
+		pdf.Cell(colW, 4, tr(fmt.Sprintf("Wertermittler/in %d", i+1)))
+	}
+	pdf.Ln(lineSpacing)
+
+	// Rechtlicher Hinweis-Block
+	pdf.Ln(5)
+	pdf.SetFont("Arial", "I", 9)
+	pdf.SetTextColor(60, 60, 60)
+	hinweisText := services.WertermittlungHinweisText
+	pdf.MultiCell(pageW, 5, tr(hinweisText), "1", "", false)
+	pdf.Ln(8)
+
+	// "Ich erkläre mich einverstanden" + Vereinsstempel + Vorsitzende/r
+	pdf.SetFont("Arial", "", 10)
+	pdf.SetTextColor(35, 35, 35)
+	pdf.MultiCell(pageW, 5, tr("Ich erkläre mich der vorstehenden Wertermittlung einverstanden."), "", "", false)
+	pdf.Ln(6)
+
+	// Stempel-Feld links, Unterschrift Vorsitzende/r rechts
+	stempelY := pdf.GetY()
+	pdf.SetDrawColor(150, 150, 150)
+	pdf.Rect(leftX, stempelY, 60, 25, "D")
+	pdf.SetFont("Arial", "I", 8)
+	pdf.SetTextColor(150, 150, 150)
+	pdf.SetXY(leftX+2, stempelY+9)
+	pdf.Cell(56, 5, tr("Vereins-Stempel"))
+	pdf.SetDrawColor(80, 80, 80)
+	pdf.Line(leftX+75, stempelY+24, leftX+180, stempelY+24)
+	pdf.SetFont("Arial", "", 8)
+	pdf.SetTextColor(80, 80, 80)
+	pdf.SetXY(leftX+75, stempelY+29)
+	pdf.Cell(105, 4, tr("Datum, Unterschrift Vorsitzende/r"))
+	pdf.SetY(stempelY + 35)
+
+	// "Ich habe die Wertermittlung ..." Text
+	pdf.Ln(5)
+	pdf.SetFont("Arial", "", 10)
+	pdf.SetTextColor(35, 35, 35)
+	empfangText := wertermittlungEmpfangText
+	pdf.MultiCell(pageW, 5, tr(empfangText), "", "", false)
+	pdf.Ln(10)
+
+	// Unterschriftszeilen: scheidende/r Pächter/in + Nachfolgepächter/in
+	paechterSignY := pdf.GetY()
+	paechterColW := 85.0
+	paechterGap := 20.0
+	pdf.SetDrawColor(80, 80, 80)
+	pdf.Line(leftX, paechterSignY, leftX+paechterColW, paechterSignY)
+	pdf.Line(leftX+paechterColW+paechterGap, paechterSignY, leftX+paechterColW+paechterGap+paechterColW, paechterSignY)
+	pdf.SetFont("Arial", "", 8)
+	pdf.SetTextColor(80, 80, 80)
+	pdf.SetXY(leftX, paechterSignY+5)
+	pdf.Cell(paechterColW, 4, tr("Datum, Unterschrift, scheidende/r Pächter/in"))
+	pdf.SetXY(leftX+paechterColW+paechterGap, paechterSignY+5)
+	pdf.Cell(paechterColW, 4, tr("Datum, Unterschrift, Nachfolgepächter/in"))
 
 	// ── Ausgabe ────────────────────────────────────────────────────
 	w.Header().Set("Content-Type", "application/pdf")
