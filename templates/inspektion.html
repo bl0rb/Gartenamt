@@ -1,12 +1,20 @@
 {{define "content"}}
 <div class="row">
     <div class="col-12">
-        <h2>Inspektion - Parzelle {{.Parzelle.Nummer}}</h2>
-        <p class="text-muted">
-            <strong>Pächter:</strong> {{.Parzelle.PaechterName}} | 
-            <strong>Größe:</strong> {{.Parzelle.Groesse}} m² | 
-            <strong>Verein:</strong> {{.Parzelle.Verein}}
-        </p>
+        <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
+            <div>
+                <h2 class="mb-1">Inspektion</h2>
+                <p class="text-muted mb-0">
+                    <strong>Parzelle {{.Parzelle.Nummer}}</strong> ·
+                    {{.Parzelle.PaechterName}} |
+                    <strong>Größe:</strong> {{.Parzelle.Groesse}} m² |
+                    <strong>Verein:</strong> {{.Parzelle.Verein}}
+                </p>
+            </div>
+            <a href="{{.ParzellenBasePath}}/{{.Parzelle.ID}}" class="btn btn-outline-secondary btn-sm">
+                <i class="fas fa-arrow-left"></i> Zurück zur Akte
+            </a>
+        </div>
         
         <div class="alert alert-info">
             <strong>Hinweis:</strong> Die Inspektion ist aufgrund der „Richtlinie für die Inspektion und
@@ -22,7 +30,7 @@
         </div>
         {{end}}
 
-        <form method="POST" class="needs-validation" novalidate>
+        <form method="POST" id="inspektionForm" class="needs-validation" novalidate>
             <div class="card mb-4">
                 <div class="card-header">
                     <h5 class="mb-0">Inspektionsprotokoll mit Auflagen und Fristsetzungen</h5>
@@ -104,7 +112,7 @@
                 <div class="card-body">
                     <div class="form-check mb-3">
                         <input class="form-check-input" type="checkbox" id="keine_toiletten" 
-                               name="keine_toiletten" value="true" required>
+                               name="keine_toiletten" value="true" {{if .KeineToiletten}}checked{{end}}>
                         <label class="form-check-label" for="keine_toiletten">
                             Auf dieser Parzelle sind keine illegalen Toiletten-Systeme, wie z.B. Wasserspültoiletten, 
                             sickergrubenähnliche Einrichtungen, Abwasserleitungen etc. vorhanden
@@ -114,7 +122,6 @@
             </div>
             
             <div id="inspektionValidierungHinweis" class="alert alert-danger d-none" role="alert">
-                Bitte wählen Sie entweder "einwandfreier Zustand" oder mindestens einen Mangel aus.
             </div>
 
             <div class="d-grid gap-2 d-md-flex justify-content-md-end">
@@ -137,12 +144,13 @@
                 {{else}}
                     <div class="alert alert-warning">
                         <i class="fas fa-exclamation-triangle"></i>
-                        <strong>{{len .Inspektion.Maengel}} Mängel festgestellt</strong>
+                        <strong>{{len .Inspektion.Maengel}} Mängel{{if .Inspektion.WeitereAuflagen}} und weitere Auflagen{{end}} festgestellt</strong>
                         {{if .Inspektion.Frist}}
                         - Frist: {{.Inspektion.Frist.Format "02.01.2006"}}
                         {{end}}
                     </div>
                     
+                    {{if .Inspektion.Maengel}}
                     <h6>Festgestellte Mängel:</h6>
                     <ul class="list-group mb-3">
                         {{range .Inspektion.Maengel}}
@@ -159,7 +167,13 @@
                         </li>
                         {{end}}
                     </ul>
+                    {{end}}
                 {{end}}
+                {{if .Inspektion.WeitereAuflagen}}
+                    <h6>Weitere Auflagen/Hinweise:</h6>
+                    <p style="white-space: pre-line">{{.Inspektion.WeitereAuflagen}}</p>
+                {{end}}
+                <p class="small text-muted mb-0">{{.Inspektion.ToilettenText}}</p>
                 
                 <div class="mt-3">
                     <a href="/protokoll/inspektion/{{.Inspektion.ID}}" class="btn btn-primary btn-sm">
@@ -226,15 +240,25 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 
-// Validierung vor Submit - sichtbarer Hinweis statt natives alert()
-document.querySelector('form').addEventListener('submit', function(e) {
+// Validierung vor Submit - sichtbarer Hinweis statt natives alert(). Gebunden an
+// das eigene Formular: das erste der Seite ist das Abmelden in der Navigation.
+// Dieselbe Regel prüft der Server (inspektionPruefen).
+document.getElementById('inspektionForm').addEventListener('submit', function(e) {
     const auflagenErfuellt = document.getElementById('auflagen_erfuellt').checked;
     const maengelSelected = document.querySelectorAll('input[name^="mangel_"]:checked').length > 0;
     const weitereAuflagen = document.getElementById('weitere_auflagen').value.trim();
     const hinweis = document.getElementById('inspektionValidierungHinweis');
 
+    let meldung = '';
     if (!auflagenErfuellt && !maengelSelected && !weitereAuflagen) {
+        meldung = 'Bitte wählen Sie entweder "einwandfreier Zustand" oder mindestens einen Mangel aus, oder tragen Sie weitere Auflagen ein.';
+    } else if (!auflagenErfuellt && maengelSelected && !document.getElementById('frist').value) {
+        meldung = 'Bei festgestellten Mängeln ist eine Frist zur Mängelbeseitigung erforderlich.';
+    }
+
+    if (meldung) {
         e.preventDefault();
+        hinweis.textContent = meldung;
         hinweis.classList.remove('d-none');
         hinweis.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return false;

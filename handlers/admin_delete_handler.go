@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
@@ -26,17 +27,10 @@ func AdminParzellenVerwaltungHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_parzellen_verwalten.html"))
-	err = tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
-		"Title":     "Parzellen verwalten",
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
+		"Title":     "Parzellenstruktur",
 		"Parzellen": parzellen,
 	}))
-
-	if err != nil {
-		log.Printf("ERROR: Template-Ausführung fehlgeschlagen: %v", err)
-		http.Error(w, "Template-Fehler: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
 }
 
 func AdminProtokollVerwaltungHandler(w http.ResponseWriter, r *http.Request) {
@@ -59,11 +53,22 @@ func AdminProtokollVerwaltungHandler(w http.ResponseWriter, r *http.Request) {
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_protokolle_verwalten.html"))
 	data := map[string]interface{}{
-		"Title":            "Protokolle verwalten",
+		"Title":            "Protokolle",
 		"Inspektionen":     inspektionen,
 		"Wertermittlungen": wertermittlungen,
 	}
-	tmpl.Execute(w, AddSessionToData(r, data))
+	renderTemplate(w, r, tmpl, AddSessionToData(r, data))
+}
+
+// httpLoeschfehler meldet ein gescheitertes Löschen: 404, wenn es den Datensatz
+// nicht (mehr) gibt, sonst 500 mit der Ursache.
+func httpLoeschfehler(w http.ResponseWriter, r *http.Request, err error, nichtGefunden string) {
+	if lesefehler(err) == nil {
+		http.Error(w, nichtGefunden, http.StatusNotFound)
+		return
+	}
+	log.Printf("ERROR: %s: %v", r.URL.Path, err)
+	http.Error(w, "Fehler beim Löschen: "+err.Error(), http.StatusInternalServerError)
 }
 
 // AdminInspektionLoeschenHandler - Einzelne Inspektion löschen
@@ -89,38 +94,40 @@ func AdminInspektionLoeschenHandler(w http.ResponseWriter, r *http.Request) {
 	// Inspektion laden für Audit-Log
 	inspektion, err := models.GetInspektionByID(id)
 	if err != nil {
-		http.Error(w, "Inspektion nicht gefunden", http.StatusNotFound)
+		httpLadefehler(w, r, err, "Inspektion nicht gefunden")
 		return
 	}
 
-	auditBeschreibung := fmt.Sprintf("Inspektion ID %d für Parzelle %d gelöscht", id, inspektion.ParzelleID)
-
-	// Abhängige Wertermittlungen prüfen
+	// Verknüpfte Wertermittlungen laden, damit der Audit-Eintrag sie festhält
 	wertermittlungen, err := models.GetWertermittlungenByInspektionID(id)
-	if err == nil && len(wertermittlungen) > 0 {
-		// Warnung: Abhängige Wertermittlungen vorhanden
-		if r.FormValue("force_delete") != "true" {
-			http.Error(w, fmt.Sprintf("Inspektion kann nicht gelöscht werden: %d abhängige Wertermittlungen vorhanden. Verwenden Sie 'Erzwingen' um trotzdem zu löschen.", len(wertermittlungen)), http.StatusConflict)
-			return
-		}
-		// Abhängige Wertermittlungen ebenfalls löschen
-		for _, wert := range wertermittlungen {
-			if err := models.DeleteWertermittlung(wert.ID); err != nil {
-				http.Error(w, fmt.Sprintf("Fehler beim Löschen der abhängigen Wertermittlung %d: %v", wert.ID, err), http.StatusInternalServerError)
-				return
-			}
-		}
-	}
-
-	// Inspektion löschen
-	if err := models.DeleteInspektion(id); err != nil {
-		http.Error(w, "Fehler beim Löschen: "+err.Error(), http.StatusInternalServerError)
+	if err != nil {
+		httpLadefehler(w, r, err, "")
 		return
 	}
 
-	writeAudit(r, "INSPEKTION_GELOESCHT", auditBeschreibung, inspektion, nil)
+	// Der Dialog nennt die Zahl der Wertermittlungen, die mitgelöscht werden.
+	// Fehlt die Angabe, gilt sie als 0.
+	angekuendigt, _ := strconv.Atoi(r.FormValue("wertermittlungen"))
+	geloescht, err := models.DeleteInspektion(id, angekuendigt)
+	if errors.Is(err, models.ErrAbweichendeWertermittlungen) {
+		RenderErrorPage(w, r, http.StatusConflict, "Nicht gelöscht",
+			fmt.Sprintf("Mit der Inspektion sind inzwischen %d Wertermittlungen verknüpft, bestätigt waren %d. Es wurde nichts gelöscht. Bitte laden Sie die Übersicht neu und bestätigen Sie noch einmal.", len(wertermittlungen), angekuendigt), "/protokolle")
+		return
+	}
+	if err != nil {
+		httpLoeschfehler(w, r, err, "Inspektion nicht gefunden")
+		return
+	}
 
-	http.Redirect(w, r, "/admin/protokolle?success=inspektion_geloescht", http.StatusSeeOther)
+	beschreibung := fmt.Sprintf("Inspektion ID %d für Parzelle %d gelöscht", id, inspektion.ParzelleID)
+	var davor interface{} = inspektion
+	if geloescht.Wertermittlungen > 0 {
+		beschreibung += fmt.Sprintf(" samt %d verknüpften Wertermittlungen (Summe %.2f €)", geloescht.Wertermittlungen, geloescht.WertermittlungenWert)
+		davor = map[string]interface{}{"inspektion": inspektion, "wertermittlungen": wertermittlungen}
+	}
+	writeAudit(r, "INSPEKTION_GELOESCHT", beschreibung, davor, nil)
+
+	http.Redirect(w, r, "/protokolle?success=inspektion_geloescht", http.StatusSeeOther)
 }
 
 // AdminWertermittlungLoeschenHandler - Einzelne Wertermittlung löschen
@@ -146,7 +153,7 @@ func AdminWertermittlungLoeschenHandler(w http.ResponseWriter, r *http.Request) 
 	// Wertermittlung laden für Audit-Log
 	wertermittlung, err := models.GetWertermittlungByID(id)
 	if err != nil {
-		http.Error(w, "Wertermittlung nicht gefunden", http.StatusNotFound)
+		httpLadefehler(w, r, err, "Wertermittlung nicht gefunden")
 		return
 	}
 
@@ -160,7 +167,7 @@ func AdminWertermittlungLoeschenHandler(w http.ResponseWriter, r *http.Request) 
 
 	writeAudit(r, "WERTERMITTLUNG_GELOESCHT", auditBeschreibung, wertermittlung, nil)
 
-	http.Redirect(w, r, "/admin/protokolle?success=wertermittlung_geloescht", http.StatusSeeOther)
+	http.Redirect(w, r, "/protokolle?success=wertermittlung_geloescht", http.StatusSeeOther)
 }
 
 // AdminAuditLogHandler - Audit-Log anzeigen
@@ -179,7 +186,7 @@ func AdminAuditLogHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/admin_audit_log.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":     "Audit-Log",
 		"AuditLogs": auditLogs,
 		"Limit":     limit,
@@ -196,25 +203,27 @@ func AdminSystemInfoHandler(w http.ResponseWriter, r *http.Request) {
 		action := r.FormValue("action")
 		switch action {
 		case "reveal_backup_key":
-			fullKey, state, err := models.RevealBackupKey()
-			if err != nil {
+			// Wer den Schlüssel gesehen hat, muss nachvollziehbar sein - der
+			// Zähler allein sagt nur, wie oft. Ohne Audit-Eintrag gibt es
+			// deshalb keine Anzeige.
+			fullKey, _, err := models.RevealBackupKey(newAuditEntry(r, "Backup-Schlüssel im Klartext angezeigt"))
+			switch {
+			case errors.Is(err, models.ErrRevealLimit):
 				keyError = "reveal_limit"
 				writeAudit(r, "BACKUP_SCHLUESSEL_ANZEIGE_ABGELEHNT",
 					"Anzeige des Backup-Schlüssels abgelehnt: Anzeigelimit erreicht", nil, nil)
-			} else {
+			case err != nil:
+				log.Printf("ERROR: Backup-Schlüssel konnte nicht angezeigt werden: %v", err)
+				keyError = "reveal_failed"
+				writeAudit(r, "BACKUP_SCHLUESSEL_ANZEIGE_FEHLGESCHLAGEN",
+					"Anzeige des Backup-Schlüssels fehlgeschlagen: "+err.Error(), nil, nil)
+			default:
 				revealedBackupKey = fullKey
 				keySuccess = "revealed"
-				// Wer den Schlüssel gesehen hat, muss nachvollziehbar sein -
-				// der Zähler allein sagt nur, wie oft.
-				writeAudit(r, "BACKUP_SCHLUESSEL_ANGEZEIGT",
-					"Backup-Schlüssel im Klartext angezeigt",
-					nil, map[string]interface{}{
-						"fingerprint":          state.Fingerprint,
-						"anzeigen_verbleibend": state.RevealsRemaining,
-					})
 			}
 		case "ack_backup_key":
-			if err := models.AcknowledgeBackupKeySaved(); err != nil {
+			if err := models.AcknowledgeBackupKeySaved(newAuditEntry(r, "Backup-Schlüssel als gesichert bestätigt")); err != nil {
+				log.Printf("ERROR: Bestätigung des Backup-Schlüssels konnte nicht gespeichert werden: %v", err)
 				http.Redirect(w, r, "/admin/system-info?key_error=ack_failed", http.StatusSeeOther)
 				return
 			}
@@ -226,11 +235,18 @@ func AdminSystemInfoHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	systemInfo := models.GetSystemInfo()
+	systemInfo, err := models.GetSystemInfo()
+	if err != nil {
+		log.Printf("ERROR: Systeminformationen konnten nicht geladen werden: %v", err)
+		RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Die Systeminformationen konnten nicht geladen werden.", "/admin")
+		return
+	}
 	appMeta := getApplicationMetadata()
-	backupKeyState, _ := models.GetBackupKeyState()
-	if backupKeyState == nil {
-		backupKeyState = &models.BackupKeyState{}
+	backupKeyState, err := models.GetBackupKeyState()
+	if err != nil {
+		log.Printf("ERROR: Status des Backup-Schlüssels konnte nicht geladen werden: %v", err)
+		RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Der Status des Backup-Schlüssels konnte nicht geladen werden.", "/admin")
+		return
 	}
 
 	funcMap := template.FuncMap{
@@ -240,7 +256,7 @@ func AdminSystemInfoHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl := template.Must(LoadTemplateWithFuncs(funcMap, "templates/layout.html", "templates/admin_system_info.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title":          "System-Information",
 		"SystemInfo":     systemInfo,
 		"AppMeta":        appMeta,
@@ -293,6 +309,11 @@ func getApplicationMetadata() map[string]string {
 // Ohne Einbettung wird als Fallback die VERSION-Datei gelesen (Entwicklung).
 var AppVersion = ""
 
+// Backups tragen dieselbe Versionsangabe wie die Systeminfo.
+func init() {
+	models.AppVersion = readApplicationVersion
+}
+
 func readApplicationVersion() string {
 	if AppVersion != "" {
 		return AppVersion
@@ -311,37 +332,8 @@ func readApplicationVersion() string {
 	return version
 }
 
-func loescheParzelleMitAbhaengigkeiten(parzelleID int) error {
-	// In einer Transaktion alle abhängigen Daten löschen
-	tx, err := models.DB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	// Wertermittlungen löschen
-	_, err = tx.Exec("DELETE FROM wertermittlungen WHERE parzelle_id = ?", parzelleID)
-	if err != nil {
-		return err
-	}
-
-	// Inspektionen löschen
-	_, err = tx.Exec("DELETE FROM inspektionen WHERE parzelle_id = ?", parzelleID)
-	if err != nil {
-		return err
-	}
-
-	// Parzelle löschen
-	_, err = tx.Exec("DELETE FROM parzellen WHERE id = ?", parzelleID)
-	if err != nil {
-		return err
-	}
-
-	return tx.Commit()
-}
-
 // AdminParzellenLoeschenHandler - Parzellen mit Sicherheitsabfrage löschen (nur POST,
-// die Bestätigung erfolgt über den Modal-Dialog in der Parzellen-Verwaltung)
+// die Bestätigung erfolgt über den Modal-Dialog in der Parzellenstruktur-Verwaltung)
 func AdminParzellenLoeschenHandler(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, err := strconv.Atoi(vars["id"])
@@ -357,21 +349,24 @@ func AdminParzellenLoeschenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parzelle vor dem Löschen laden, damit der Audit-Eintrag den Stand festhält
-	parzelle, parzelleErr := models.GetParzelleByID(id)
-
-	// Parzelle und alle abhängigen Daten löschen
-	if err := loescheParzelleMitAbhaengigkeiten(id); err != nil {
-		http.Error(w, "Fehler beim Löschen: "+err.Error(), http.StatusInternalServerError)
+	parzelle, err := models.GetParzelleByID(id)
+	if err != nil {
+		httpLadefehler(w, r, err, "Parzelle nicht gefunden")
 		return
 	}
 
-	beschreibung := fmt.Sprintf("Parzelle ID %d samt abhängigen Protokollen gelöscht", id)
-	var davor interface{}
-	if parzelleErr == nil {
-		beschreibung = fmt.Sprintf("Parzelle %s (ID %d) samt abhängigen Protokollen gelöscht", parzelle.Nummer, id)
-		davor = parzelle
+	// Parzelle und alle abhängigen Daten löschen
+	geloescht, err := models.DeleteParzelle(id)
+	if err != nil {
+		httpLoeschfehler(w, r, err, "Parzelle nicht gefunden")
+		return
 	}
-	writeAudit(r, "PARZELLE_GELOESCHT", beschreibung, davor, nil)
 
-	http.Redirect(w, r, "/admin?success=parzelle_geloescht", http.StatusSeeOther)
+	writeAudit(r, "PARZELLE_GELOESCHT",
+		fmt.Sprintf("Parzelle %s (ID %d) gelöscht samt %d Inspektionen, %d Wertermittlungen (Summe %.2f €), %d Wassereinträgen (Kosten %.2f €) und %d Stromeinträgen (Kosten %.2f €)",
+			parzelle.Nummer, id, geloescht.Inspektionen, geloescht.Wertermittlungen, geloescht.WertermittlungenWert,
+			geloescht.Wasser, geloescht.WasserKosten, geloescht.Strom, geloescht.StromKosten),
+		map[string]interface{}{"parzelle": parzelle, "abhaengige_daten": geloescht}, nil)
+
+	http.Redirect(w, r, "/admin/parzellenstruktur?success=parzelle_geloescht", http.StatusSeeOther)
 }

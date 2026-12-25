@@ -121,7 +121,7 @@
                                 <label for="new_password" class="form-label">Neues Passwort *</label>
                                 <input type="password" class="form-control" id="new_password"
                                        name="new_password" minlength="10" required>
-                                <div class="form-text">Mindestens 10 Zeichen</div>
+                                <div class="form-text">Mindestens 10, höchstens 72 Zeichen (Umlaute und Sonderzeichen zählen mehrfach). Muss sich vom bisherigen unterscheiden.</div>
                                 <div class="invalid-feedback">
                                     Neues Passwort muss mindestens 10 Zeichen haben.
                                 </div>
@@ -165,13 +165,14 @@
             </div>
         </div>
 
-        {{/* Eigentümer-Entscheidung 23.08.2026: Parzellen-URL-Raum auf
-             /admin/parzellen konsolidiert (/parzellen* sind nur noch
-             301-Redirects, main.go) - Link zeigt direkt aufs Ziel, hasPerm-Gate
-             bleibt unverändert. */}}
+        {{/* Eigentümer-Entscheidung 26.08.2026 (ersetzt die Konsolidierung vom
+             23.08.2026): Parzellenverwaltung liegt wieder fachlich top-level
+             unter /parzellen (/admin/parzellen* sind nur noch 301-Redirects,
+             main.go) - Link zeigt direkt aufs Ziel, hasPerm-Gate bleibt
+             unverändert. */}}
         {{if hasPerm .Session.Role "parzellen.manage"}}
         <div class="mt-4">
-            <a href="/admin/parzellen" class="btn btn-secondary">
+            <a href="/parzellen" class="btn btn-secondary">
                 <i class="fas fa-arrow-left"></i> Zurück zur Hauptseite
             </a>
         </div>

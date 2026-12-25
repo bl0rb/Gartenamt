@@ -1,4 +1,7 @@
 {{define "content"}}
+{{/* Dieselbe Regel wie in der Benutzerliste, der Server prüft sie erneut. */}}
+{{$eigenes := eq .User.ID .Session.UserID}}
+{{$geschuetzt := and .User.Active (or $eigenes (isLastActiveAdmin .User.ID))}}
 <div class="row">
     <div class="col-12">
         <div class="d-flex justify-content-between align-items-center mb-4">
@@ -30,8 +33,9 @@
                             <div class="mb-3">
                                 <label for="username" class="form-label">Benutzername *</label>
                                 <input type="text" class="form-control" id="username" name="username" 
-                                       value="{{.User.Username}}" required>
+                                       value="{{.User.Username}}" maxlength="128" required>
                                 <div class="invalid-feedback">Benutzername ist erforderlich.</div>
+                                <div class="form-text">Nach einer Änderung ist eine neue Anmeldung nötig.</div>
                             </div>
 
                             <div class="mb-3">
@@ -43,7 +47,8 @@
 
                             <div class="mb-3">
                                 <label for="role" class="form-label">Rolle</label>
-                                <select class="form-select" id="role" name="role">
+                                {{if $geschuetzt}}<input type="hidden" name="role" value="{{.User.Role}}">{{end}}
+                                <select class="form-select" id="role" name="role"{{if $geschuetzt}} disabled{{end}}>
                                     {{range .RoleOptions}}
                                     <option value="{{.}}" {{if eq $.User.Role .}}selected{{end}}>{{roleLabel .}}</option>
                                     {{end}}
@@ -82,8 +87,9 @@
                             </div>
 
                             <div class="form-check mb-3">
+                                {{if $geschuetzt}}<input type="hidden" name="active" value="1">{{end}}
                                 <input class="form-check-input" type="checkbox" id="active" name="active" 
-                                       value="1" {{if .User.Active}}checked{{end}}>
+                                       value="1" {{if .User.Active}}checked{{end}}{{if $geschuetzt}} disabled{{end}}>
                                 <label class="form-check-label" for="active">
                                     Konto aktiv
                                 </label>
@@ -126,15 +132,15 @@
                             <div class="mb-3">
                                 <label for="new_password" class="form-label">Neues Passwort *</label>
                                 <input type="password" class="form-control" id="new_password" 
-                                       name="new_password" minlength="6" required>
-                                <div class="form-text">Mindestens 6 Zeichen</div>
-                                <div class="invalid-feedback">Neues Passwort muss mindestens 6 Zeichen haben.</div>
+                                       name="new_password" minlength="10" required>
+                                <div class="form-text">Mindestens 10, höchstens 72 Zeichen (Umlaute und Sonderzeichen zählen mehrfach)</div>
+                                <div class="invalid-feedback">Neues Passwort muss mindestens 10 Zeichen haben.</div>
                             </div>
 
                             <div class="mb-3">
                                 <label for="confirm_password" class="form-label">Passwort bestätigen *</label>
                                 <input type="password" class="form-control" id="confirm_password" 
-                                       name="confirm_password" minlength="6" required>
+                                       name="confirm_password" minlength="10" required>
                                 <div class="invalid-feedback">Passwort-Bestätigung ist erforderlich.</div>
                             </div>
 
@@ -153,7 +159,12 @@
                         <h5 class="mb-0"><i class="fas fa-exclamation-circle"></i> Konto-Aktionen</h5>
                     </div>
                     <div class="card-body">
-                        {{if .User.Active}}
+                        {{if $geschuetzt}}
+                        <div class="alert alert-info mb-0">
+                            <strong>Das Konto kann nicht deaktiviert werden:</strong>
+                            {{if $eigenes}}Es ist Ihr eigenes Konto.{{else}}Es ist der letzte aktive Administrator.{{end}}
+                        </div>
+                        {{else if .User.Active}}
                         <div class="alert alert-danger">
                             <strong>Konto deaktivieren:</strong> Der Benutzer kann sich nicht mehr anmelden.
                         </div>
@@ -175,13 +186,6 @@
                         </form>
                         {{end}}
 
-                        {{if not (eq .User.Username "admin")}}
-                        <div class="mt-3">
-                            <small class="text-muted">
-                                <strong>Hinweis:</strong> Das Standard-Verwaltungskonto kann nicht gelöscht werden.
-                            </small>
-                        </div>
-                        {{end}}
                     </div>
                 </div>
             </div>

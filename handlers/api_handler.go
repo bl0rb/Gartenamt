@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/bl0rb/gartenamt/models"
 	"github.com/bl0rb/gartenamt/services"
+	"log"
 	"net/http"
 )
 
@@ -39,14 +40,8 @@ func APIZieranpflanzungsPreiseHandler(w http.ResponseWriter, r *http.Request) {
 func APIGemusePreiseHandler(w http.ResponseWriter, r *http.Request) {
 	berechnungsService := services.NewBerechnungsService(models.DB)
 
-	preise, err := berechnungsService.GetGemusePreise()
-	if err != nil {
-		http.Error(w, "Fehler beim Laden der Gemüse-Preise", http.StatusInternalServerError)
-		return
-	}
-
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(preise)
+	json.NewEncoder(w).Encode(berechnungsService.GetGemusePreise())
 }
 
 // API-Endpoint für Bauindex
@@ -55,6 +50,7 @@ func APIBauindexHandler(w http.ResponseWriter, r *http.Request) {
 
 	bauindex, err := berechnungsService.GetAktuellerBauindex()
 	if err != nil {
+		log.Printf("ERROR: %s: %v", r.URL.Path, err)
 		http.Error(w, "Fehler beim Laden des Bauindex", http.StatusInternalServerError)
 		return
 	}
