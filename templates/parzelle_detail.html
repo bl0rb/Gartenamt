@@ -72,7 +72,7 @@
                         </div>
                         <div class="row mb-2">
                             <div class="col-sm-3"><strong>Erstellt:</strong></div>
-                            <div class="col-sm-9">{{.Parzelle.ErstelltAm.Format "02.01.2006 15:04"}}</div>
+                            <div class="col-sm-9">{{if .Parzelle.ErstelltAm.IsZero}}unbekannt{{else}}{{.Parzelle.ErstelltAm.Format "02.01.2006 15:04"}}{{end}}</div>
                         </div>
                     </div>
                 </div>
@@ -111,6 +111,12 @@
                                 {{end}}
                             </div>
                         </div>
+                        {{if .Parzelle.PaechterSeit}}
+                        <div class="row mb-2">
+                            <div class="col-sm-3"><strong>Pächterwechsel:</strong></div>
+                            <div class="col-sm-9">erfasst am {{.Parzelle.PaechterSeit.Format "02.01.2006"}}</div>
+                        </div>
+                        {{end}}
                         <div class="row">
                             <div class="col-sm-3"><strong>Rechnungsadresse:</strong></div>
                             <div class="col-sm-9">
@@ -146,7 +152,7 @@
                             <div class="col-sm-3"><strong><i class="fas fa-tint text-muted"></i> Wasser:</strong></div>
                             <div class="col-sm-9">
                                 {{if .LetzteWasser}}
-                                    {{.LetzteWasser.Monat}}/{{.LetzteWasser.Jahr}}: {{printf "%.2f" .LetzteWasser.Verbrauch}} m³ – {{printf "%.2f" .LetzteWasser.Kosten}} €
+                                    {{.LetzteWasser.Monat}}/{{.LetzteWasser.Jahr}}: {{printf "%.2f" .LetzteWasser.Verbrauch}} m³ – {{printf "%.2f" .LetzteWasser.Kosten}} € <span class="text-muted">({{.LetzteWasser.Paechter.Anzeige}})</span>
                                 {{else}}
                                     <span class="text-muted">Noch keine Ablesung erfasst</span>
                                 {{end}}
@@ -156,7 +162,7 @@
                             <div class="col-sm-3"><strong><i class="fas fa-bolt text-muted"></i> Strom:</strong></div>
                             <div class="col-sm-9">
                                 {{if .LetzterStrom}}
-                                    {{.LetzterStrom.Monat}}/{{.LetzterStrom.Jahr}}: {{printf "%.2f" .LetzterStrom.Verbrauch}} kWh – {{printf "%.2f" .LetzterStrom.Kosten}} €
+                                    {{.LetzterStrom.Monat}}/{{.LetzterStrom.Jahr}}: {{printf "%.2f" .LetzterStrom.Verbrauch}} kWh – {{printf "%.2f" .LetzterStrom.Kosten}} € <span class="text-muted">({{.LetzterStrom.Paechter.Anzeige}})</span>
                                 {{else}}
                                     <span class="text-muted">Noch keine Ablesung erfasst</span>
                                 {{end}}
@@ -168,6 +174,40 @@
                     </div>
                 </div>
                 {{end}}
+
+                {{/* Jede Speicherung ist ein eigenes Protokoll. Die Liste zeigt alle,
+                     auch die früherer Pächter, mit dem Pächter bei der Erfassung. */}}
+                <div class="card mb-4">
+                    <div class="card-header">
+                        <h5>Protokolle</h5>
+                    </div>
+                    <div class="card-body">
+                        {{if .Protokolle}}
+                        <div class="table-responsive">
+                            <table class="table table-sm mb-0" id="protokollListe">
+                                <thead><tr><th>Datum</th><th>Protokoll</th><th>Pächter</th><th></th></tr></thead>
+                                <tbody>
+                                    {{range .Protokolle}}
+                                    <tr>
+                                        <td>{{.Datum.Format "02.01.2006"}}</td>
+                                        <td>{{if eq .Typ "inspektion"}}Inspektion{{else}}Wertermittlung{{end}}</td>
+                                        <td>{{.Paechter.Anzeige}}</td>
+                                        <td class="text-end">
+                                            {{if hasPerm $.Session.Role "protokolle.manage"}}
+                                            <a href="/protokoll/{{.Typ}}/{{.ID}}">PDF</a>
+                                            {{if eq .Typ "wertermittlung"}}· <a href="/wertermittlung/{{$.Parzelle.ID}}?korrektur_id={{.ID}}">Korrigieren</a>{{end}}
+                                            {{end}}
+                                        </td>
+                                    </tr>
+                                    {{end}}
+                                </tbody>
+                            </table>
+                        </div>
+                        {{else}}
+                        <p class="text-muted mb-0">Noch keine Protokolle vorhanden</p>
+                        {{end}}
+                    </div>
+                </div>
             </div>
 
             <div class="col-md-4">
@@ -251,6 +291,10 @@
                             <p class="mt-2 mb-0"><strong>Frist:</strong> {{.Inspektion.Frist.Format "02.01.2006"}}</p>
                             {{end}}
                         {{end}}
+                        {{if .Inspektion.WeitereAuflagen}}
+                        <p class="mt-2 mb-0" style="white-space: pre-line"><strong>Weitere Auflagen:</strong> {{.Inspektion.WeitereAuflagen}}</p>
+                        {{end}}
+                        <p class="mt-2 mb-0 small text-muted">{{.Inspektion.ToilettenText}}</p>
                         {{if hasPerm .Session.Role "protokolle.manage"}}
                         <div class="mt-3">
                             <a href="/inspektion/{{.Parzelle.ID}}" class="btn btn-outline-primary">
@@ -287,7 +331,7 @@
                             <span class="h5 text-success">{{printf "%.2f" .Wertermittlung.GesamtWert}} €</span>
                         </p>
                         
-                        {{if gt .Wertermittlung.LaubeWert 0.0}}
+                        {{if .Wertermittlung.Details.Laube.Vorhanden}}
                         <div class="row small">
                             <div class="col-6">Laube:</div>
                             <div class="col-6">
@@ -316,6 +360,22 @@
                         <div class="alert alert-info mt-2">
                             <strong><i class="fas fa-hand-paper"></i> Manuelle Laube-Bewertung:</strong><br>
                             <small>{{.Wertermittlung.Details.Laube.Begruendung}}</small>
+                        </div>
+                        {{end}}
+                        {{if .Wertermittlung.Details.Voraussetzungen}}
+                        <div class="alert alert-warning mt-2">
+                            <strong><i class="fas fa-exclamation-triangle"></i> Fehlende Voraussetzungen:</strong>
+                            <ul class="small mb-0">
+                                {{range .Wertermittlung.Details.Voraussetzungen}}<li>{{.}}</li>{{end}}
+                            </ul>
+                        </div>
+                        {{end}}
+                        {{if .Wertermittlung.Details.Hinweise}}
+                        <div class="alert alert-warning mt-2">
+                            <strong><i class="fas fa-exclamation-triangle"></i> Abweichungen von den Richtwerten:</strong>
+                            <ul class="small mb-0">
+                                {{range .Wertermittlung.Details.Hinweise}}<li>{{.}}</li>{{end}}
+                            </ul>
                         </div>
                         {{end}}
                         
@@ -393,10 +453,6 @@ function renderMailMessage(msg, type) {
     }, 5000);
 }
 
-function escapeHtml(v) {
-    return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
 function sendParzelleInfoMail(parzelleId) {
     const subject = document.getElementById('infoMailSubject').value.trim();
     const message = document.getElementById('infoMailBody').value.trim();
@@ -419,7 +475,7 @@ function sendParzelleInfoMail(parzelleId) {
         return data;
     })
     .then(data => {
-        renderMailMessage(`Nachricht an ${data.recipient} gesendet.`, 'success');
+        renderMailMessage(`Nachricht an ${data.recipient} gesendet.${data.warning ? ' ' + data.warning : ''}`, data.warning ? 'error' : 'success');
         document.getElementById('infoMailBody').value = '';
         loadParzelleMailHistory(parzelleId);
     })

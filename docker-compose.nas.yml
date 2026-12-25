@@ -5,10 +5,14 @@ name: gartenamt
 # so einfach mit dem NAS-Backup sichern.
 #
 #   1. Diese Datei in einen Ordner auf dem NAS kopieren (z.B. /volume1/docker/kleingarten)
-#   2. docker compose -f docker-compose.nas.yml up -d
-#   3. https://<nas-ip>:8080 öffnen (Zertifikatswarnung beim ersten Mal ist normal)
+#   2. PFLICHT vor dem ersten Start - der Container läuft nicht als root, sondern
+#      als UID/GID 10001, und muss in seine Verzeichnisse schreiben können:
+#        mkdir -p nas-data/gartenamt nas-data/certs
+#        sudo chown -R 10001:10001 nas-data
+#   3. docker compose -f docker-compose.nas.yml up -d
+#   4. https://<nas-ip>:8080 öffnen (Zertifikatswarnung beim ersten Mal ist normal)
 #
-# Update auf eine neue Version:
+# Update auf eine neue Version (vorher KLEINGARTEN_TAG hochziehen, siehe unten):
 #   docker compose -f docker-compose.nas.yml pull
 #   docker compose -f docker-compose.nas.yml up -d
 # (Datenbank-Migrationen laufen beim Start automatisch.)
@@ -26,7 +30,7 @@ name: gartenamt
 
 services:
   verwaltung:
-    image: ghcr.io/bl0rb/gartenamt:${KLEINGARTEN_TAG:-1.1.1}
+    image: ghcr.io/bl0rb/gartenamt:${KLEINGARTEN_TAG:-1.4.0}
     restart: always
     container_name: gartenamt
     # Keine zusätzlichen Kernel-Rechte, keine Rechteausweitung im Container.
@@ -41,7 +45,13 @@ services:
       # Hostname/IP des NAS fürs selbstsignierte TLS-Zertifikat, damit der
       # Browser-Zugriff im LAN keinen Hostname-Mismatch meldet,
       # z.B. TLS_EXTRA_HOSTS=nas.local,192.168.1.10
-      TLS_EXTRA_HOSTS: ${TLS_EXTRA_HOSTS:-}
+      TLS_EXTRA_HOSTS:
+      # Ebenfalls aus der .env-Datei neben dieser Compose-Datei (siehe
+      # .env.example). Ohne Wert, damit nicht gesetzte Variablen auch im
+      # Container fehlen.
+      APP_SECRET_KEY:
+      APP_SECRET_KEY_FILE:
+      TRUSTED_PROXY_IPS:
       TZ: ${TZ:-Europe/Berlin}
     volumes:
       # Datenbank, Backups, Exporte, App-Secret

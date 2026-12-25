@@ -14,6 +14,13 @@ This repository contains separate modules for distributed deployment.
 
 ## Run All Modules
 
+Before the first start:
+
+- `public-web` needs a TLS certificate in `modules/public-web/certs/` (`fullchain.pem`, `privkey.pem`), otherwise Nginx exits immediately.
+- Impressum, Datenschutz, Kontakt and the login link are placeholders and must be filled in before the site goes public.
+
+Details: [public-web/README.md](public-web/README.md). Without certificate only the Verwaltung App can be started: append `verwaltung-app` to the command.
+
 From repository root:
 
 ```bash
