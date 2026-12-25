@@ -1,4 +1,13 @@
 {{define "content"}}
+{{/* Alle Felder des Formulars lesen über "feld": gespeicherter Wert oder, nach
+     einem gescheiterten Speicherversuch, unverändert die Eingabe. */}}
+{{$laube := .Eingabe.Details.Laube}}
+{{$wege := baulichkeitByTyp .Eingabe.Details.Baulichkeiten "wege"}}
+{{$pforte := baulichkeitByTyp .Eingabe.Details.Baulichkeiten "pforte"}}
+{{$strom := baulichkeitByTyp .Eingabe.Details.Baulichkeiten "strom"}}
+{{$wasser := baulichkeitByTyp .Eingabe.Details.Baulichkeiten "wasser"}}
+{{$gemuese := .Eingabe.Details.Gemuese}}
+{{$zier := .Eingabe.Details.Zier}}
 <style>
     .tabular-nums { font-variant-numeric: tabular-nums; }
 </style>
@@ -6,7 +15,7 @@
     <div class="col-12">
         <h2>Wertermittlung - Parzelle {{.Parzelle.Nummer}}</h2>
         <p class="text-muted mb-4">
-            <strong>Pächter:</strong> {{.Parzelle.PaechterName}} |
+            <strong>Pächter:</strong> {{if .Korrektur}}{{.Korrektur.Paechter.Anzeige}}{{else}}{{.Parzelle.PaechterName}}{{end}} |
             <strong>Größe:</strong> {{.Parzelle.Groesse}} m² |
             <strong>Verein:</strong> {{.Parzelle.Verein}}
         </p>
@@ -15,11 +24,39 @@
             <strong>Hinweis:</strong> Die Wertermittlung erfolgt nach der „Richtlinie für die Inspektion und
             Wertermittlung von Kleingärten bei Pächterwechsel" und kann nur nach erfolgter Inspektion
             und Mängelbeseitigung durchgeführt werden.
-            Im Standard gelten die Hamburger Richtlinien des Landesbundes der Gartenfreunde in Hamburg e.V.;
-            die Bewertungsgrundlagen lassen sich unter <em>Admin → Stammdaten</em> für andere Landesverbände anpassen.
+            Im Standard gelten die Hamburger Richtlinien des Landesbundes der Gartenfreunde in Hamburg e.V.
         </div>
 
-        <form method="POST" class="needs-validation" novalidate>
+        {{if .Voraussetzungen}}
+        <div class="alert alert-warning" role="status">
+            <strong><i class="fas fa-exclamation-triangle"></i> Fehlende Voraussetzungen</strong>
+            <div>Speichern ist möglich. Die Punkte werden im Protokoll vermerkt.</div>
+            <ul class="mb-0">
+                {{range .Voraussetzungen}}<li>{{.}}</li>{{end}}
+            </ul>
+        </div>
+        {{end}}
+
+        {{if .Korrektur}}
+        <div class="alert alert-warning" role="status">
+            <strong><i class="fas fa-pen"></i> Korrektur der Wertermittlung Nr. {{.Korrektur.ID}} vom {{.Korrektur.Datum.Format "02.01.2006"}}</strong>
+            <div>Speichern überschreibt diese Wertermittlung und vermerkt alten und neuen Stand im Audit-Log.
+                Datum, Pächter und Bauindex bleiben, Zier- und Gemüsepreise kommen aus den heutigen Stammdaten.
+                <a href="/wertermittlung/{{.Parzelle.ID}}">Stattdessen eine neue Wertermittlung anlegen</a></div>
+        </div>
+        {{else if .Wertermittlung}}
+        <div class="alert alert-info">
+            Das Formular ist mit der Wertermittlung vom {{.Wertermittlung.Datum.Format "02.01.2006"}} ({{.Wertermittlung.Paechter.Anzeige}}) vorbelegt.
+            Speichern legt eine neue Wertermittlung an, die vorhandene bleibt erhalten.
+        </div>
+        {{end}}
+
+        <form method="POST" id="wertermittlungForm" class="needs-validation" novalidate>
+            <input type="hidden" name="formular_id" id="formular_id" value="{{.FormularID}}">
+            {{if .Korrektur}}
+            <input type="hidden" name="korrektur_id" id="korrektur_id" value="{{.Korrektur.ID}}">
+            <input type="hidden" name="korrektur_version" id="korrektur_version" value="{{.KorrekturVersion}}">
+            {{end}}
 
             <!-- Wizard-Fortschrittsleiste: nummerierte Schritte, nur besuchte/gültige
                  Schritte sind per Klick/Tastatur anspringbar (siehe stepperClick unten). -->
@@ -69,6 +106,14 @@
                 </div>
             </div>
 
+            <!-- Überschrittene Richtwerte: kein Hindernis, aber in jedem Schritt sichtbar
+                 (siehe grenzwertHinweise). Beim Speichern gehen sie ins Protokoll ein. -->
+            <div class="alert alert-warning" role="status" id="grenzwert-hinweise" style="display:none">
+                <strong><i class="fas fa-exclamation-triangle"></i> Abweichungen von den Richtwerten</strong>
+                <div>Speichern ist möglich. Die Abweichungen werden im Protokoll vermerkt.</div>
+                <ul class="mb-0" id="grenzwert-hinweise-liste"></ul>
+            </div>
+
             <!-- SCHRITT 1: Laube -->
             <div class="wz-step-panel" data-step="1">
 
@@ -80,7 +125,7 @@
                 <div class="card-body">
                     <div class="form-check mb-3">
                         <input class="form-check-input" type="checkbox" id="laube_vorhanden" name="laube_vorhanden" value="true"
-                            {{if and .Wertermittlung (gt .Wertermittlung.LaubeWert 0.0)}}checked{{end}}>
+                            {{if eq (feld "laube_vorhanden" $laube.Vorhanden) "true"}}checked{{end}}>
                         <label class="form-check-label fw-bold" for="laube_vorhanden">
                             Laube vorhanden
                         </label>
@@ -93,23 +138,23 @@
                                 <label for="laube_bauklasse" class="form-label">Bauklasse</label>
                                 <select class="form-select" id="laube_bauklasse" name="laube_bauklasse">
                                     <option value="">-- Bitte wählen --</option>
-                                    <option value="A1" {{if and .Wertermittlung (eq .Wertermittlung.Details.Laube.Bauklasse "A1")}}selected{{end}}>A1 - Einfache Steinlauben (bis 15,00 €/m²)</option>
-                                    <option value="A2" {{if and .Wertermittlung (eq .Wertermittlung.Details.Laube.Bauklasse "A2")}}selected{{end}}>A2 - Solide Steinlauben (bis 20,00 €/m²)</option>
-                                    <option value="A3" {{if and .Wertermittlung (eq .Wertermittlung.Details.Laube.Bauklasse "A3")}}selected{{end}}>A3 - Flach-/Pultdach Rahmenbau (bis 20,00 €/m²)</option>
-                                    <option value="A4" {{if and .Wertermittlung (eq .Wertermittlung.Details.Laube.Bauklasse "A4")}}selected{{end}}>A4 - Satteldach Rahmenbau (bis 22,00 €/m²)</option>
-                                    <option value="A5" {{if and .Wertermittlung (eq .Wertermittlung.Details.Laube.Bauklasse "A5")}}selected{{end}}>A5 - Hamburger Typenlauben (bis 25,00 €/m²)</option>
-                                    <option value="A6" {{if and .Wertermittlung (eq .Wertermittlung.Details.Laube.Bauklasse "A6")}}selected{{end}}>A6 - Blockbohlenlauben 43mm+ (bis 20,00 €/m²)</option>
+                                    <option value="A1" {{if eq (feld "laube_bauklasse" $laube.Bauklasse) "A1"}}selected{{end}}>A1 - Einfache Steinlauben (bis 15,00 €/m²)</option>
+                                    <option value="A2" {{if eq (feld "laube_bauklasse" $laube.Bauklasse) "A2"}}selected{{end}}>A2 - Solide Steinlauben (bis 20,00 €/m²)</option>
+                                    <option value="A3" {{if eq (feld "laube_bauklasse" $laube.Bauklasse) "A3"}}selected{{end}}>A3 - Flach-/Pultdach Rahmenbau (bis 20,00 €/m²)</option>
+                                    <option value="A4" {{if eq (feld "laube_bauklasse" $laube.Bauklasse) "A4"}}selected{{end}}>A4 - Satteldach Rahmenbau (bis 22,00 €/m²)</option>
+                                    <option value="A5" {{if eq (feld "laube_bauklasse" $laube.Bauklasse) "A5"}}selected{{end}}>A5 - Hamburger Typenlauben (bis 25,00 €/m²)</option>
+                                    <option value="A6" {{if eq (feld "laube_bauklasse" $laube.Bauklasse) "A6"}}selected{{end}}>A6 - Blockbohlenlauben 43mm+ (bis 20,00 €/m²)</option>
                                 </select>
                             </div>
                             <div class="col-md-4">
                                 <label for="laube_erstellungsjahr" class="form-label">Erstellungsjahr</label>
                                 <input type="number" class="form-control" id="laube_erstellungsjahr" name="laube_erstellungsjahr"
-                                    min="1960" max="2100" value="{{if .Wertermittlung}}{{.Wertermittlung.Details.Laube.Erstellungsjahr}}{{end}}">
+                                    min="{{.FruehestesJahr}}" value="{{feld "laube_erstellungsjahr" $laube.Erstellungsjahr}}">
                             </div>
                             <div class="col-md-4">
                                 <label for="laube_grundflaeche" class="form-label">Grundfläche (m²)</label>
                                 <input type="number" class="form-control" id="laube_grundflaeche" name="laube_grundflaeche"
-                                    step="0.1" max="24" value="{{if .Wertermittlung}}{{.Wertermittlung.Details.Laube.Grundflaeche}}{{end}}">
+                                    step="0.1" max="24" value="{{feld "laube_grundflaeche" $laube.Grundflaeche}}">
                             </div>
                         </div>
 
@@ -117,20 +162,20 @@
                             <div class="col-md-4">
                                 <label for="laube_herstellungswert" class="form-label">Herstellungswert (€/m²)</label>
                                 <input type="number" class="form-control" id="laube_herstellungswert" name="laube_herstellungswert"
-                                    step="0.01" value="{{if .Wertermittlung}}{{.Wertermittlung.Details.Laube.HerstellungswertProQM}}{{end}}"
+                                    step="0.01" value="{{feld "laube_herstellungswert" $laube.HerstellungswertProQM}}"
                                     placeholder="z.B. 18.50">
                                 <div class="form-text">Herstellungswert pro m² (siehe Tabelle A/B)</div>
                             </div>
                             <div class="col-md-4">
                                 <label for="laube_material" class="form-label">Material/Abschreibung</label>
                                 <select class="form-select" id="laube_material" name="laube_material">
-                                    <option value="holz" {{if and .Wertermittlung (gt .Wertermittlung.Details.Laube.AbschreibungProzent 2.5)}}selected{{end}}>Holz (3%/Jahr, 33 Jahre Lebensdauer)</option>
-                                    <option value="stein" {{if and .Wertermittlung (le .Wertermittlung.Details.Laube.AbschreibungProzent 2.5)}}selected{{end}}>Stein (2%/Jahr, 50 Jahre Lebensdauer)</option>
+                                    <option value="holz" {{if eq (feld "laube_material" $laube.Material) "holz"}}selected{{end}}>Holz (3%/Jahr, 33 Jahre Lebensdauer)</option>
+                                    <option value="stein" {{if eq (feld "laube_material" $laube.Material) "stein"}}selected{{end}}>Stein (2%/Jahr, 50 Jahre Lebensdauer)</option>
                                 </select>
                             </div>
                             <div class="col-md-4">
                                 <label class="form-label">Aktueller Bauindex</label>
-                                <div class="form-control-plaintext fw-bold text-success">{{if and .Wertermittlung (gt .Wertermittlung.Details.Laube.Bauindex 0.0)}}{{printf "%.1f" .Wertermittlung.Details.Laube.Bauindex}}{{else}}-{{end}}</div>
+                                <div class="form-control-plaintext fw-bold text-success" id="laube_bauindex">-</div>
                             </div>
                         </div>
 
@@ -139,9 +184,9 @@
                             <div class="card-header bg-warning text-dark">
                                 <div class="form-check">
                                     <input class="form-check-input" type="checkbox" id="laube_manuell" name="laube_manuell" value="true"
-                                        {{if and .Wertermittlung .Wertermittlung.Details.Laube.ManuellEingegeben}}checked{{end}}>
+                                        {{if eq (feld "laube_manuell" $laube.ManuellEingegeben) "true"}}checked{{end}}>
                                     <label class="form-check-label fw-bold" for="laube_manuell">
-                                        <i class="fas fa-hand-paper"></i> Manuelle Wertfestsetzung (max. 15% Restwert)
+                                        <i class="fas fa-hand-paper"></i> Manuelle Wertfestsetzung (Richtwert max. 15% Restwert)
                                     </label>
                                 </div>
                             </div>
@@ -149,16 +194,17 @@
                                 <div class="alert alert-warning">
                                     <strong><i class="fas fa-exclamation-triangle"></i> Wichtiger Hinweis:</strong>
                                     Die manuelle Eingabe überschreibt die automatische Berechnung.
-                                    Der Restwert darf maximal 15% des berechneten Grundwertes betragen.
+                                    Der Restwert soll höchstens 15% des berechneten Grundwertes betragen. Ein höherer Wert
+                                    muss bestätigt werden und wird im Protokoll vermerkt.
                                     Eine Begründung ist zwingend erforderlich.
                                 </div>
 
                                 <div class="row">
                                     <div class="col-md-6">
-                                        <label for="laube_restwert_prozent" class="form-label">Restwert in % (max. 15%)</label>
+                                        <label for="laube_restwert_prozent" class="form-label">Restwert in % (Richtwert max. 15%)</label>
                                         <div class="input-group">
                                             <input type="number" class="form-control" id="laube_restwert_prozent" name="laube_restwert_prozent"
-                                                step="0.1" min="0" max="15" value="{{if .Wertermittlung}}{{.Wertermittlung.Details.Laube.RestwertProzent}}{{end}}">
+                                                step="0.1" min="0" value="{{if and $laube.ManuellEingegeben (eq $laube.RestwertProzent 0.0) (eq $laube.ManuellZeitwert 0.0)}}0{{else}}{{feld "laube_restwert_prozent" $laube.RestwertProzent}}{{end}}">
                                             <span class="input-group-text">%</span>
                                         </div>
                                         <div class="invalid-feedback d-block" id="laube_restwert_prozent_fehler" style="display:none"></div>
@@ -168,7 +214,7 @@
                                         <label for="laube_manuell_zeitwert" class="form-label">Alternativer fester Zeitwert</label>
                                         <div class="input-group">
                                             <input type="number" class="form-control" id="laube_manuell_zeitwert" name="laube_manuell_zeitwert"
-                                                step="0.01" min="0" value="{{if .Wertermittlung}}{{.Wertermittlung.Details.Laube.ManuellZeitwert}}{{end}}">
+                                                step="0.01" min="0" value="{{feld "laube_manuell_zeitwert" $laube.ManuellZeitwert}}">
                                             <span class="input-group-text">€</span>
                                         </div>
                                         <div class="form-text">Direkter Zeitwert (überschreibt Prozent-Eingabe)</div>
@@ -180,7 +226,7 @@
                                         <label for="laube_begruendung" class="form-label">Begründung für manuelle Eingabe *</label>
                                         <textarea class="form-control" id="laube_begruendung" name="laube_begruendung" rows="3"
                                             placeholder="Begründung für die Abweichung von der automatischen Berechnung (z.B. besondere Bausubstanz, Schäden, außergewöhnliche Umstände...)"
-                                            required>{{if .Wertermittlung}}{{.Wertermittlung.Details.Laube.Begruendung}}{{end}}</textarea>
+                                            required>{{feld "laube_begruendung" $laube.Begruendung}}</textarea>
                                         <div class="invalid-feedback d-block" id="laube_begruendung_fehler" style="display:none">Bei manueller Eingabe ist eine Begründung erforderlich.</div>
                                     </div>
                                 </div>
@@ -205,7 +251,8 @@
                                 <div class="alert alert-warning mt-3" id="laube_ueberschreitung_warnung" role="alert" style="display:none">
                                     <span id="laube_ueberschreitung_text"></span>
                                     <div class="form-check mt-2">
-                                        <input class="form-check-input" type="checkbox" id="laube_ueberschreitung_bestaetigt">
+                                        <input class="form-check-input" type="checkbox" id="laube_ueberschreitung_bestaetigt" name="laube_ueberschreitung_bestaetigt" value="true"
+                                            {{if eq (feld "laube_ueberschreitung_bestaetigt" $laube.UeberschreitungBestaetigt) "true"}}checked{{end}}>
                                         <label class="form-check-label" for="laube_ueberschreitung_bestaetigt">
                                             Ich bestätige, dass dieser Wert bewusst über der 15%-Grenze liegt und dies fachlich begründet ist.
                                         </label>
@@ -251,13 +298,13 @@
                             <label for="wege_flaeche" class="form-label">Feste Wegebeläge (max. 40 m²)</label>
                             <div class="input-group">
                                 <input type="number" class="form-control" id="wege_flaeche" name="wege_flaeche"
-                                       step="0.1" max="40" placeholder="Fläche in m²" value="{{if .Wertermittlung}}{{printf "%.1f" (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "wege").Flaeche}}{{end}}">
+                                       step="0.1" max="40" placeholder="Fläche in m²" value="{{feld "wege_flaeche" $wege.Flaeche}}">
                                 <span class="input-group-text">m²</span>
                             </div>
                             <select class="form-select mt-1" id="wege_qualitaet" name="wege_qualitaet">
-                                <option value="5" {{if and .Wertermittlung (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "wege").Qualitaet 5.0)}}selected{{end}}>Einfache Ausführung (5,00 €/m²)</option>
-                                <option value="7.5" {{if and .Wertermittlung (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "wege").Qualitaet 7.5)}}selected{{end}}>Mittlere Qualität (7,50 €/m²)</option>
-                                <option value="10" {{if and .Wertermittlung (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "wege").Qualitaet 10.0)}}selected{{end}}>Aufwändige Gestaltung (10,00 €/m²)</option>
+                                <option value="5" {{if eq (feld "wege_qualitaet" $wege.Qualitaet) "5"}}selected{{end}}>Einfache Ausführung (5,00 €/m²)</option>
+                                <option value="7.5" {{if eq (feld "wege_qualitaet" $wege.Qualitaet) "7.5"}}selected{{end}}>Mittlere Qualität (7,50 €/m²)</option>
+                                <option value="10" {{if eq (feld "wege_qualitaet" $wege.Qualitaet) "10"}}selected{{end}}>Aufwändige Gestaltung (10,00 €/m²)</option>
                             </select>
                         </div>
 
@@ -265,13 +312,13 @@
                         <div class="col-md-6 mb-3">
                             <label class="form-label">Parzellenpforte</label>
                             <div class="form-check">
-                                <input type="checkbox" class="form-check-input" id="pforte_vorhanden" name="pforte_vorhanden" value="true" {{if and .Wertermittlung (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "pforte").Aktiv}}checked{{end}}>
+                                <input type="checkbox" class="form-check-input" id="pforte_vorhanden" name="pforte_vorhanden" value="true" {{if eq (feld "pforte_vorhanden" $pforte.Aktiv) "true"}}checked{{end}}>
                                 <label class="form-check-label" for="pforte_vorhanden">Pforte vorhanden</label>
                             </div>
                             <select class="form-select mt-2" id="pforte_wert" name="pforte_wert" disabled>
-                                <option value="50" {{if and .Wertermittlung (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "pforte").Herstellungswert 50.0)}}selected{{end}}>Einfache Holzpforte (50 €)</option>
-                                <option value="75" {{if and .Wertermittlung (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "pforte").Herstellungswert 75.0)}}selected{{end}}>Solide Ausführung (75 €)</option>
-                                <option value="100" {{if and .Wertermittlung (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "pforte").Herstellungswert 100.0)}}selected{{end}}>Hochwertige Metallpforte (100 €)</option>
+                                <option value="50" {{if eq (feld "pforte_wert" $pforte.Herstellungswert) "50"}}selected{{end}}>Einfache Holzpforte (50 €)</option>
+                                <option value="75" {{if eq (feld "pforte_wert" $pforte.Herstellungswert) "75"}}selected{{end}}>Solide Ausführung (75 €)</option>
+                                <option value="100" {{if eq (feld "pforte_wert" $pforte.Herstellungswert) "100"}}selected{{end}}>Hochwertige Metallpforte (100 €)</option>
                             </select>
                         </div>
                     </div>
@@ -288,20 +335,22 @@
                         <div class="col-md-6">
                             <!-- C. STROM -->
                             <div class="form-check mb-2">
-                                <input type="checkbox" class="form-check-input" id="strom_vorhanden" name="strom_vorhanden" value="true" {{if and .Wertermittlung (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "strom").Aktiv}}checked{{end}}>
+                                <input type="checkbox" class="form-check-input" id="strom_vorhanden" name="strom_vorhanden" value="true" {{if eq (feld "strom_vorhanden" $strom.Aktiv) "true"}}checked{{end}}>
                                 <label class="form-check-label fw-bold" for="strom_vorhanden">Elektroanschluss vorhanden</label>
                             </div>
+                            {{$belegt := eq $strom.Bewertungsgrund "belegbasiert"}}
+                            {{$variante := $strom.Bewertungsgrund}}{{if $belegt}}{{$variante = "mit_beleg"}}{{end}}{{$variante = feld "strom_variante" $variante}}
                             <div id="strom_details" style="display:none">
                                 <div class="form-check">
                                     <input class="form-check-input" type="radio" name="strom_variante" id="strom_ohne_beleg" value="ohne_beleg"
-                                        {{if or (not .Wertermittlung) (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "strom").Bewertungsgrund "") (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "strom").Bewertungsgrund "ohne_beleg")}}checked{{end}}>
+                                        {{if and (ne $variante "mit_beleg") (ne $variante "manuell_80")}}checked{{end}}>
                                     <label class="form-check-label" for="strom_ohne_beleg">
                                         Ohne Beleg – Pauschal (1.900 € / 2, gekoppelt an Laube-Abschreibung)
                                     </label>
                                 </div>
                                 <div class="form-check">
                                     <input class="form-check-input" type="radio" name="strom_variante" id="strom_mit_beleg" value="mit_beleg"
-                                        {{if and .Wertermittlung (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "strom").Bewertungsgrund "belegbasiert")}}checked{{end}}>
+                                        {{if eq $variante "mit_beleg"}}checked{{end}}>
                                     <label class="form-check-label" for="strom_mit_beleg">
                                         Mit Rechnung/Quittung
                                     </label>
@@ -309,14 +358,14 @@
                                 <div id="strom_beleg_felder" class="ms-4 mt-1" style="display:none">
                                     <input type="number" class="form-control mb-1" id="strom_rechnung_betrag" name="strom_rechnung_betrag"
                                            placeholder="Rechnungsbetrag (€)" step="0.01" min="0" max="1900"
-                                           value="{{if and .Wertermittlung (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "strom").Bewertungsgrund "belegbasiert")}}{{printf "%.2f" (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "strom").Herstellungswert}}{{end}}">
+                                           value="{{if $belegt}}{{feld "strom_rechnung_betrag" $strom.Herstellungswert}}{{else}}{{feld "strom_rechnung_betrag" ""}}{{end}}">
                                     <input type="number" class="form-control" id="strom_rechnung_jahr" name="strom_rechnung_jahr"
-                                           placeholder="Jahr der Rechnung" min="1960" max="2100"
-                                           value="{{if and .Wertermittlung (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "strom").Bewertungsgrund "belegbasiert")}}{{(baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "strom").Baujahr}}{{end}}">
+                                           placeholder="Jahr der Rechnung" min="{{.FruehestesJahr}}"
+                                           value="{{if $belegt}}{{feld "strom_rechnung_jahr" $strom.Baujahr}}{{else}}{{feld "strom_rechnung_jahr" ""}}{{end}}">
                                 </div>
                                 <div class="form-check">
                                     <input class="form-check-input" type="radio" name="strom_variante" id="strom_manuell" value="manuell_80"
-                                        {{if and .Wertermittlung (eq (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "strom").Bewertungsgrund "manuell_80")}}checked{{end}}>
+                                        {{if eq $variante "manuell_80"}}checked{{end}}>
                                     <label class="form-check-label" for="strom_manuell">
                                         Manuell 80 € (Festwert)
                                     </label>
@@ -326,7 +375,7 @@
 
                         <div class="col-md-6">
                             <div class="form-check mb-2">
-                                <input type="checkbox" class="form-check-input" id="wasser_vorhanden" name="wasser_vorhanden" value="true" {{if and .Wertermittlung (baulichkeitByTyp .Wertermittlung.Details.Baulichkeiten "wasser").Aktiv}}checked{{end}}>
+                                <input type="checkbox" class="form-check-input" id="wasser_vorhanden" name="wasser_vorhanden" value="true" {{if eq (feld "wasser_vorhanden" $wasser.Aktiv) "true"}}checked{{end}}>
                                 <label class="form-check-label fw-bold" for="wasser_vorhanden">Wasserzähler vorhanden</label>
                             </div>
                             <div class="input-group">
@@ -347,6 +396,7 @@
                     <button type="button" class="btn btn-success" id="wz-weiter-2" onclick="weiterClick(2)">
                         Weiter <i class="fas fa-arrow-right"></i>
                     </button>
+                    <div class="wz-weiter-grund" id="wz-weiter-2-grund"></div>
                 </div>
             </div>
 
@@ -369,8 +419,8 @@
 
                     <!-- Bestehende Obsteinträge anzeigen -->
                     <div id="obst-container">
-                        {{if .Wertermittlung}}
-                            {{range $index, $obst := .Wertermittlung.Details.Obst}}
+                        <p class="text-muted mb-3" id="obst-leer-hinweis" style="{{if .ObstEingaben}}display:none{{end}}">Noch keine Positionen erfasst.</p>
+                            {{range $obst := .ObstEingaben}}
                             <div class="obst-eintrag card mb-3 border-success" data-id="{{$obst.ID}}">
                                 <div class="card-body">
                                     <div class="row align-items-end">
@@ -402,7 +452,7 @@
                                             <label class="form-label">Gesamtwert</label>
                                             <div class="input-group">
                                                 <input type="text" class="form-control obst-gesamt"
-                                                       value="{{printf "%.2f" $obst.GesamtWert}}" readonly>
+                                                       value="{{$obst.Gesamt}}" readonly>
                                                 <span class="input-group-text">€</span>
                                             </div>
                                         </div>
@@ -415,7 +465,6 @@
                                 </div>
                             </div>
                             {{end}}
-                        {{end}}
                     </div>
 
                     <!-- Neue Obsteinträge hinzufügen -->
@@ -434,7 +483,7 @@
                                 </div>
                                 <div class="col-md-6 text-end">
                                     <span class="h5 text-success" id="obst-gesamtwert">
-                                        {{if .Wertermittlung}}{{printf "%.2f" .Wertermittlung.ObstWert}}{{else}}0,00{{end}} €
+                                        0.00 €
                                     </span>
                                 </div>
                             </div>
@@ -459,14 +508,14 @@
                         <div class="col-md-6">
                             <label for="gemuese_einzelpflanzen" class="form-label">G1 - Gemüse Einzelpflanzen</label>
                             <input type="number" class="form-control mb-2" id="gemuese_einzelpflanzen_anzahl" name="gemuese_einzelpflanzen_anzahl"
-                                placeholder="Anzahl Pflanzen" min="0" value="{{if .Wertermittlung}}{{printf "%.0f" (gemueseMenge .Wertermittlung.Details.Gemuese "G1")}}{{end}}">
+                                placeholder="Anzahl Pflanzen" min="0" value="{{feld "gemuese_einzelpflanzen_anzahl" (gemueseMenge $gemuese "G1")}}">
                             <div class="form-text">Tomaten, Gurken, Kürbis, Paprika, Kohlarten etc. (0,75 €/Stück)</div>
                         </div>
 
                         <div class="col-md-6">
                             <label for="gemuese_reihen" class="form-label">G2 - Gemüse Reihenpflanzungen</label>
                             <input type="number" class="form-control mb-2" id="gemuese_reihen_meter" name="gemuese_reihen_meter"
-                                placeholder="Laufende Meter" step="0.1" min="0" value="{{if .Wertermittlung}}{{printf "%.1f" (gemueseMenge .Wertermittlung.Details.Gemuese "G2")}}{{end}}">
+                                placeholder="Laufende Meter" step="0.1" min="0" value="{{feld "gemuese_reihen_meter" (gemueseMenge $gemuese "G2")}}">
                             <div class="form-text">Erbsen, Bohnen, Zwiebeln, Kartoffeln, Spinat etc. (1,00 €/lfm)</div>
                         </div>
                     </div>
@@ -475,7 +524,7 @@
                         <div class="col-md-6">
                             <label for="kraeuter_flaeche" class="form-label">E9 - Ausdauernde Kräuter (m²)</label>
                             <input type="number" class="form-control" id="kraeuter_flaeche" name="kraeuter_flaeche"
-                                placeholder="Fläche in m²" step="0.1" min="0" value="{{if .Wertermittlung}}{{printf "%.1f" (gemueseMenge .Wertermittlung.Details.Gemuese "E9")}}{{end}}">
+                                placeholder="Fläche in m²" step="0.1" min="0" value="{{feld "kraeuter_flaeche" (gemueseMenge $gemuese "E9")}}">
                             <div class="form-text">Thymian, Salbei, Schnittlauch, Petersilie etc. (5,00 €/m²)</div>
                         </div>
                     </div>
@@ -495,47 +544,47 @@
 
                     <div class="row">
                         <div class="col-md-6">
-                            <label for="zier_f1" class="form-label">F1 - Ziersträucher einzeln (4,00 €/m²)</label>
+                            <label for="zier_f1" class="form-label" id="zier_f1_label">F1 - Ziersträucher einzeln</label>
                             <input type="number" class="form-control" id="zier_f1" name="zier_f1"
-                                placeholder="Fläche in m²" step="0.1" min="0" value="{{if .Wertermittlung}}{{printf "%.1f" .Wertermittlung.Details.Zier.F1}}{{end}}">
+                                placeholder="Fläche in m²" step="0.1" min="0" value="{{feld "zier_f1" $zier.F1}}">
                         </div>
 
                         <div class="col-md-6">
-                            <label for="zier_f2" class="form-label">F2 - Gehölze + Stauden (5,00 €/m²)</label>
+                            <label for="zier_f2" class="form-label" id="zier_f2_label">F2 - Gehölze + Stauden</label>
                             <input type="number" class="form-control" id="zier_f2" name="zier_f2"
-                                placeholder="Fläche in m²" step="0.1" min="0" value="{{if .Wertermittlung}}{{printf "%.1f" .Wertermittlung.Details.Zier.F2}}{{end}}">
+                                placeholder="Fläche in m²" step="0.1" min="0" value="{{feld "zier_f2" $zier.F2}}">
                         </div>
                     </div>
 
                     <div class="row mt-3">
                         <div class="col-md-6">
-                            <label for="zier_f3" class="form-label">F3 - Gemischte Bepflanzung (6,00 €/m²)</label>
+                            <label for="zier_f3" class="form-label" id="zier_f3_label">F3 - Gemischte Bepflanzung</label>
                             <input type="number" class="form-control" id="zier_f3" name="zier_f3"
-                                placeholder="Fläche in m²" step="0.1" min="0" value="{{if .Wertermittlung}}{{printf "%.1f" .Wertermittlung.Details.Zier.F3}}{{end}}">
+                                placeholder="Fläche in m²" step="0.1" min="0" value="{{feld "zier_f3" $zier.F3}}">
                         </div>
 
                         <div class="col-md-6">
-                            <label for="zier_f4" class="form-label">F4 - Ökologisch wertvoll (12,00 €/m²)</label>
+                            <label for="zier_f4" class="form-label" id="zier_f4_label">F4 - Ökologisch wertvoll</label>
                             <input type="number" class="form-control" id="zier_f4" name="zier_f4"
-                                placeholder="Fläche in m²" step="0.1" min="0" value="{{if .Wertermittlung}}{{printf "%.1f" .Wertermittlung.Details.Zier.F4}}{{end}}">
+                                placeholder="Fläche in m²" step="0.1" min="0" value="{{feld "zier_f4" $zier.F4}}">
                         </div>
                     </div>
 
                     <div class="row mt-3">
                         <div class="col-md-6">
-                            <label for="rasen" class="form-label">F8 - Rasenflächen (0,50 €/m²)</label>
+                            <label for="rasen" class="form-label" id="rasen_label">F8 - Rasenflächen</label>
                             <input type="number" class="form-control" id="rasen" name="rasen"
-                                placeholder="Fläche in m²" step="0.1" min="0" value="{{if .Wertermittlung}}{{printf "%.1f" .Wertermittlung.Details.Zier.F8}}{{end}}">
+                                placeholder="Fläche in m²" step="0.1" min="0" value="{{feld "rasen" $zier.F8}}">
                         </div>
 
                         <div class="col-md-6">
                             <label for="teich" class="form-label">Gartenteich (max. 15 m²)</label>
                             <input type="number" class="form-control mb-2" id="teich_flaeche" name="teich_flaeche"
-                                   placeholder="Fläche in m²" step="0.1" min="0" max="15" value="{{if .Wertermittlung}}{{printf "%.1f" .Wertermittlung.Details.Zier.TeichFlaeche}}{{end}}">
+                                   placeholder="Fläche in m²" step="0.1" min="0" max="15" value="{{feld "teich_flaeche" $zier.TeichFlaeche}}">
                             <select class="form-select" id="teich_typ" name="teich_typ">
-                                <option value="5" {{if and .Wertermittlung (eq .Wertermittlung.Details.Zier.TeichTyp "5")}}selected{{end}}>F5 - Zier-/Fischteich (5,00 €/m²)</option>
-                                <option value="7" {{if and .Wertermittlung (eq .Wertermittlung.Details.Zier.TeichTyp "7")}}selected{{end}}>F6 - Naturnaher Teich (7,00 €/m²)</option>
-                                <option value="15" {{if and .Wertermittlung (eq .Wertermittlung.Details.Zier.TeichTyp "15")}}selected{{end}}>F7 - Naturteich m. Uferzone (15,00 €/m²)</option>
+                                <option value="F5" id="teich_f5_label" {{if eq (feld "teich_typ" $zier.TeichTyp) "F5"}}selected{{end}}>F5 - Zier-/Fischteich</option>
+                                <option value="F6" id="teich_f6_label" {{if eq (feld "teich_typ" $zier.TeichTyp) "F6"}}selected{{end}}>F6 - Naturnaher Teich</option>
+                                <option value="F7" id="teich_f7_label" {{if eq (feld "teich_typ" $zier.TeichTyp) "F7"}}selected{{end}}>F7 - Naturteich m. Uferzone</option>
                             </select>
                         </div>
                     </div>
@@ -589,7 +638,7 @@
                                 <i class="fas fa-calculator"></i> Berechnung anzeigen
                             </button>
                             <button type="submit" class="btn btn-success" id="btn-speichern" disabled>
-                                <i class="fas fa-save"></i> Wertermittlung speichern
+                                <i class="fas fa-save"></i> {{if .Korrektur}}Korrektur speichern{{else}}Neue Wertermittlung speichern{{end}}
                             </button>
                         </div>
                     </div>
@@ -641,12 +690,11 @@
             <div class="wz-form-spacer"></div>
         </form>
 
-        <!-- Aktuelle Wertermittlung anzeigen (nicht nach einem Speicherfehler: dort ist
-             .Wertermittlung nur die best-effort Formular-Rekonstruktion, kein Datensatz) -->
-        {{if and .Wertermittlung (not .Error)}}
+        <!-- Gespeicherte Wertermittlung anzeigen (nicht nach einem Speicherfehler) -->
+        {{if .Wertermittlung}}
         <div class="card mt-4">
             <div class="card-header">
-                <h5 class="mb-0">Gespeicherte Wertermittlung vom {{.Wertermittlung.Datum.Format "02.01.2006"}}</h5>
+                <h5 class="mb-0">Gespeicherte Wertermittlung vom {{.Wertermittlung.Datum.Format "02.01.2006"}} ({{.Wertermittlung.Paechter.Anzeige}})</h5>
             </div>
             <div class="card-body">
                 <div class="row text-center">
@@ -699,10 +747,33 @@
                 </div>
                 {{end}}
 
+                {{if .Wertermittlung.Details.Voraussetzungen}}
+                <div class="alert alert-warning mt-3">
+                    <strong><i class="fas fa-exclamation-triangle"></i> Fehlende Voraussetzungen bei der Wertermittlung:</strong>
+                    <ul class="mb-0">
+                        {{range .Wertermittlung.Details.Voraussetzungen}}<li>{{.}}</li>{{end}}
+                    </ul>
+                </div>
+                {{end}}
+
+                {{if .Wertermittlung.Details.Hinweise}}
+                <div class="alert alert-warning mt-3">
+                    <strong><i class="fas fa-exclamation-triangle"></i> Abweichungen von den Richtwerten:</strong>
+                    <ul class="mb-0">
+                        {{range .Wertermittlung.Details.Hinweise}}<li>{{.}}</li>{{end}}
+                    </ul>
+                </div>
+                {{end}}
+
                 <div class="mt-4 text-center">
                     <a href="/protokoll/wertermittlung/{{.Wertermittlung.ID}}" class="btn btn-primary">
                         <i class="fas fa-file-pdf"></i> PDF Protokoll herunterladen
                     </a>
+                    {{if not .Korrektur}}
+                    <a href="/wertermittlung/{{.Parzelle.ID}}?korrektur_id={{.Wertermittlung.ID}}" class="btn btn-outline-secondary">
+                        <i class="fas fa-pen"></i> Diese Wertermittlung korrigieren
+                    </a>
+                    {{end}}
                 </div>
             </div>
         </div>
@@ -728,6 +799,15 @@ let zieranpflanzungsPreise = {};
 let gemusePreise = {};
 let aktuellerBauindex = null;
 let preiseGeladen = false;
+
+// Obergrenzen der Richtlinie, dieselben Werte wie auf dem Server
+const RICHTWERTE = {{.Richtwerte}};
+const FRUEHESTES_JAHR = {{.FruehestesJahr}};
+
+// Eine Korrektur rechnet mit Jahr und Bauindex ihrer Wertermittlung (0 = keiner
+// gespeichert), wie auf dem Server.
+const BEWERTUNGSJAHR = {{.Bewertungsjahr}};
+const KORREKTUR_BAUINDEX = {{.KorrekturBauindex}};
 
 // WIZARD-ZUSTAND: currentStep ist der sichtbare Schritt (1-4), maxUnlocked der
 // weiteste per Stepper anspringbare Schritt. Nach einem Speicherfehler startet
@@ -844,7 +924,9 @@ async function ladePreiseVonAPI() {
         obstPreisTabelle = obstData;
         zieranpflanzungsPreise = zierData;
         gemusePreise = gemuseData;
-        aktuellerBauindex = bauindexData.bauindex;
+        aktuellerBauindex = KORREKTUR_BAUINDEX || bauindexData.bauindex;
+        document.getElementById('laube_bauindex').textContent = aktuellerBauindex;
+        beschrifteZierpreise();
         preiseGeladen = true;
 
         if (fehlerAlert) fehlerAlert.style.display = 'none';
@@ -879,6 +961,18 @@ async function ladePreiseVonAPI() {
     }
 }
 
+// Bezeichnung und Preis der Zieranpflanzungen kommen aus den Stammdaten, damit
+// neben dem Feld steht, womit gerechnet wird.
+function beschrifteZierpreise() {
+    Object.entries({F1: 'zier_f1_label', F2: 'zier_f2_label', F3: 'zier_f3_label', F4: 'zier_f4_label', F8: 'rasen_label',
+        F5: 'teich_f5_label', F6: 'teich_f6_label', F7: 'teich_f7_label'}).forEach(function([kategorie, id]) {
+        const preis = zieranpflanzungsPreise[kategorie];
+        document.getElementById(id).textContent = preis
+            ? `${kategorie} - ${preis.name} (${preis.standardpreis.toFixed(2)} €/m²)`
+            : `${kategorie} - kein Preis in den Stammdaten`;
+    });
+}
+
 // AKTUALISIERTE Funktionen verwenden dynamische Preise
 function updateObstPreis(id) {
     const artSelect = document.querySelector(`[data-id="${id}"].obst-art`);
@@ -895,7 +989,7 @@ function updateObstPreis(id) {
         anzahlInput.max = obstInfo.max_anzahl || obstInfo.maxAnzahl || 999;
 
         if ((obstInfo.max_anzahl || obstInfo.maxAnzahl) < 999) {
-            anzahlInput.title = `Maximal ${obstInfo.max_anzahl || obstInfo.maxAnzahl} ${obstInfo.einheit} erlaubt`;
+            anzahlInput.title = `Richtwert: höchstens ${obstInfo.max_anzahl || obstInfo.maxAnzahl} ${obstInfo.einheit}`;
         }
 
         berechneObstWert(id);
@@ -909,7 +1003,7 @@ function fuegeObstEintragHinzu() {
     let optionen = '<option value="">-- Obstart wählen --</option>';
     obstArten.forEach(art => {
         const info = obstPreisTabelle[art];
-        optionen += `<option value="${art}">${art} (${info.standardpreis.toFixed(2)} €/${info.einheit})</option>`;
+        optionen += `<option value="${escapeHtml(art)}">${escapeHtml(art)} (${info.standardpreis.toFixed(2)} €/${escapeHtml(info.einheit)})</option>`;
     });
 
     // Rest der Funktion bleibt gleich...
@@ -958,6 +1052,8 @@ function fuegeObstEintragHinzu() {
     `;
 
     document.getElementById('obst-container').insertAdjacentHTML('beforeend', html);
+    const obstLeerHinweis = document.getElementById('obst-leer-hinweis');
+    if (obstLeerHinweis) obstLeerHinweis.style.display = 'none';
     wizardSync();
 }
 
@@ -965,7 +1061,7 @@ function fuegeObstEintragHinzu() {
 function updateLaubeBerechnung() {
     const herstellungswertProQM = parseFloat(document.getElementById('laube_herstellungswert').value) || 0;
     const grundflaeche = parseFloat(document.getElementById('laube_grundflaeche').value) || 0;
-    const erstellungsjahr = parseInt(document.getElementById('laube_erstellungsjahr').value) || new Date().getFullYear();
+    const erstellungsjahr = parseInt(document.getElementById('laube_erstellungsjahr').value) || 0;
     const material = document.getElementById('laube_material').value;
 
     if (aktuellerBauindex === null) {
@@ -973,8 +1069,8 @@ function updateLaubeBerechnung() {
         return;
     }
 
-    if (herstellungswertProQM > 0 && grundflaeche > 0) {
-        const aktuellesJahr = new Date().getFullYear();
+    if (herstellungswertProQM > 0 && grundflaeche > 0 && erstellungsjahr > 0) {
+        const aktuellesJahr = BEWERTUNGSJAHR;
         const bauindex = aktuellerBauindex; // DYNAMISCH aus API
         const abschreibungProzent = material === 'stein' ? 2.0 : 3.0;
         const maxLebensdauer = material === 'stein' ? 50 : 33;
@@ -998,6 +1094,8 @@ function updateLaubeBerechnung() {
             <strong>Zeitwert:</strong> <span class="text-success fw-bold">${zeitwert.toFixed(2)} €</span><br>
             <small class="text-muted">Material: ${material === 'stein' ? 'Stein (50 Jahre Lebensdauer)' : 'Holz (33 Jahre Lebensdauer)'}, mind. 15% Restwert</small>
         `;
+    } else {
+        document.getElementById('laube_details_text').textContent = 'Bitte füllen Sie Erstellungsjahr, Herstellungswert und Grundfläche aus.';
     }
 }
 
@@ -1036,7 +1134,7 @@ function updateManuellVorschau() {
             <strong>Grundwert:</strong> ${herstellungswertProQM.toFixed(2)} €/m² × ${grundflaeche} m² × ${bauindex} = ${grundwert.toFixed(2)} €<br>
             <strong>Berechnungsart:</strong> ${berechnungsart}<br>
             <strong>Manueller Zeitwert:</strong> <span class="text-success fw-bold">${zeitwert.toFixed(2)} €</span><br>
-            <small class="text-muted">Max. zulässiger Restwert (15%): ${maxErlaubt.toFixed(2)} €</small>
+            <small class="text-muted">Richtwert für den Restwert (15%): ${maxErlaubt.toFixed(2)} €</small>
         `;
     } else {
         vorschauDiv.innerHTML = "Bitte füllen Sie Herstellungswert und Grundfläche aus.";
@@ -1047,16 +1145,15 @@ function updateManuellVorschau() {
     pruefeLaubeUeberschreitung();
 }
 
-// Inline-Validierung: Restwert-Prozent (max. 15%, statt clamp()+alert()).
+// Inline-Validierung: Restwert-Prozent. Mehr als 15 % sperrt nicht, sondern
+// verlangt eine Bestätigung (siehe pruefeLaubeUeberschreitung).
 function pruefeRestwertProzent() {
     const el = document.getElementById('laube_restwert_prozent');
     const fehlerEl = document.getElementById('laube_restwert_prozent_fehler');
     const wert = parseFloat(el.value);
     let meldung = '';
 
-    if (!isNaN(wert) && wert > 15) {
-        meldung = 'Der Restwert darf maximal 15 % betragen.';
-    } else if (!isNaN(wert) && wert < 0) {
+    if (!isNaN(wert) && wert < 0) {
         meldung = 'Der Restwert kann nicht negativ sein.';
     }
 
@@ -1089,10 +1186,8 @@ function pruefeLaubeBegruendung() {
 
 // Inline-Validierung: entweder Restwert-Prozent ODER fester Zeitwert muss angegeben sein.
 function pruefeLaubeManuellWertangabe() {
-    const restwertProzent = parseFloat(document.getElementById('laube_restwert_prozent').value) || 0;
-    const manuellZeitwert = parseFloat(document.getElementById('laube_manuell_zeitwert').value) || 0;
     const fehlerEl = document.getElementById('laube_wertangabe_fehler');
-    const fehlt = restwertProzent === 0 && manuellZeitwert === 0;
+    const fehlt = document.getElementById('laube_restwert_prozent').value === '' && document.getElementById('laube_manuell_zeitwert').value === '';
 
     fehlerEl.style.display = fehlt ? 'block' : 'none';
     return !fehlt;
@@ -1110,16 +1205,21 @@ function pruefeLaubeUeberschreitung() {
     const warnText = document.getElementById('laube_ueberschreitung_text');
     const bestaetigt = document.getElementById('laube_ueberschreitung_bestaetigt');
 
-    if (herstellungswertProQM <= 0 || grundflaeche <= 0 || aktuellerBauindex === null) {
+    if (aktuellerBauindex === null) {
         warnBox.style.display = 'none';
         return true;
     }
 
+    // Ohne Grundwert ist die Grenze für einen festen Zeitwert nicht prüfbar; das
+    // steht dann in den Hinweisen (grenzwertHinweise).
     const grundwert = herstellungswertProQM * grundflaeche * aktuellerBauindex;
-    const maxErlaubt = grundwert * 0.15;
-    const eingabeWert = manuellZeitwert > 0 ? manuellZeitwert : (grundwert * restwertProzent / 100);
+    const maxErlaubt = grundwert * RICHTWERTE.restwert_prozent / 100;
+    const ueberschritten = manuellZeitwert > 0
+        ? grundwert > 0 && manuellZeitwert > maxErlaubt + 0.005
+        : restwertProzent > RICHTWERTE.restwert_prozent;
 
-    if (eingabeWert > maxErlaubt) {
+    if (ueberschritten) {
+        const eingabeWert = manuellZeitwert > 0 ? manuellZeitwert : (grundwert * restwertProzent / 100);
         warnText.innerHTML = `<strong>Hinweis:</strong> Der eingegebene Wert (${eingabeWert.toFixed(2)} €) überschreitet den empfohlenen Höchstwert von 15 % (${maxErlaubt.toFixed(2)} €).`;
         warnBox.style.display = 'block';
         return bestaetigt.checked;
@@ -1180,17 +1280,26 @@ function berechneObstWert(id) {
     berechneObstGesamtwert();
 }
 
-function berechneObstGesamtwert() {
-    let gesamtwert = 0;
-    document.querySelectorAll('.obst-gesamt').forEach(input => {
-        gesamtwert += parseFloat(input.value) || 0;
+// obstSumme rechnet wie der Server mit den ungerundeten Zeilenwerten.
+function obstSumme() {
+    let summe = 0;
+    document.querySelectorAll('#obst-container .obst-eintrag').forEach(function(eintrag) {
+        summe += (parseFloat(eintrag.querySelector('.obst-anzahl').value) || 0) * (parseFloat(eintrag.querySelector('.obst-einzelpreis').value) || 0);
     });
-    document.getElementById('obst-gesamtwert').textContent = gesamtwert.toFixed(2) + ' €';
+    return summe;
+}
+
+function berechneObstGesamtwert() {
+    document.getElementById('obst-gesamtwert').textContent = obstSumme().toFixed(2) + ' €';
 }
 
 function entferneObstEintrag(id) {
     document.querySelector(`[data-id="${id}"]`).remove();
     berechneObstGesamtwert();
+    const obstLeerHinweis = document.getElementById('obst-leer-hinweis');
+    if (obstLeerHinweis && document.querySelectorAll('#obst-container .obst-eintrag').length === 0) {
+        obstLeerHinweis.style.display = '';
+    }
     wizardSync();
 }
 
@@ -1237,7 +1346,7 @@ document.getElementById('laube_vorhanden').addEventListener('change', function()
     document.getElementById(id).addEventListener('change', updateLaubeBerechnung);
 });
 
-document.querySelector('form').addEventListener('submit', function(e) {
+document.getElementById('wertermittlungForm').addEventListener('submit', function(e) {
     // Preistabellen müssen geladen sein - der Speichern-Button ist zwar bereits
     // deaktiviert, dies ist die serverseitig unabhängige zweite Absicherung.
     if (!preiseGeladen) {
@@ -1282,6 +1391,16 @@ document.querySelector('form').addEventListener('submit', function(e) {
             return false;
         }
     }
+
+    // Nach einem Speicherfehler beginnt der Assistent in Schritt 4, ohne dass
+    // die "Weiter"-Knöpfe geprüft hätten. Der Grund steht im jeweiligen Schritt.
+    for (const [schritt, pruefe] of Object.entries(SCHRITT_PRUEFUNGEN)) {
+        if (!pruefe().valid) {
+            e.preventDefault();
+            goToStep(Number(schritt));
+            return false;
+        }
+    }
 });
 
 // berechneSummen liefert die Zwischensummen A-F + Gesamtwert als Vorschau, oder
@@ -1310,22 +1429,19 @@ function berechneSummen() {
             const restwertProzent = parseFloat(document.getElementById('laube_restwert_prozent').value) || 0;
             const manuellZeitwert = parseFloat(document.getElementById('laube_manuell_zeitwert').value) || 0;
 
-            if (herstellungswertProQM > 0 && grundflaeche > 0) {
-                const grundwert = herstellungswertProQM * grundflaeche * aktuellerBauindex;
-                const zeitwert = manuellZeitwert > 0 ? manuellZeitwert : (grundwert * restwertProzent / 100);
-                sumA += zeitwert;
-            }
+            const grundwert = herstellungswertProQM * grundflaeche * aktuellerBauindex;
+            sumA += manuellZeitwert > 0 ? manuellZeitwert : (grundwert * restwertProzent / 100);
         } else {
             const herstellungswertProQM = parseFloat(document.getElementById('laube_herstellungswert').value) || 0;
             const grundflaeche = parseFloat(document.getElementById('laube_grundflaeche').value) || 0;
-            const erstellungsjahr = parseInt(document.getElementById('laube_erstellungsjahr').value) || new Date().getFullYear();
+            const erstellungsjahr = parseInt(document.getElementById('laube_erstellungsjahr').value) || 0;
             const material = document.getElementById('laube_material').value;
 
-            if (herstellungswertProQM > 0 && grundflaeche > 0) {
+            if (herstellungswertProQM > 0 && grundflaeche > 0 && erstellungsjahr > 0) {
                 const bauindex = aktuellerBauindex;
                 const abschreibungProzent = material === 'stein' ? 2.0 : 3.0;
                 const grundwert = herstellungswertProQM * grundflaeche * bauindex;
-                const abschreibungsjahre = Math.max(0, new Date().getFullYear() - erstellungsjahr - 1);
+                const abschreibungsjahre = Math.max(0, BEWERTUNGSJAHR - erstellungsjahr - 1);
                 const gesamtabschreibung = Math.min(85, abschreibungsjahre * abschreibungProzent);
                 const abschreibungsbetrag = grundwert * gesamtabschreibung / 100;
                 const zeitwert = Math.max(grundwert - abschreibungsbetrag, grundwert * 0.15);
@@ -1351,14 +1467,16 @@ function berechneSummen() {
     if (document.getElementById('strom_vorhanden').checked) {
         const stromVariante = document.querySelector('input[name="strom_variante"]:checked');
         const variante = stromVariante ? stromVariante.value : 'ohne_beleg';
-        const laubeErstellungsjahr = parseInt(document.getElementById('laube_erstellungsjahr').value) || 0;
-        const laubeMaterial = document.getElementById('laube_material') ? document.getElementById('laube_material').value : 'holz';
+        // Baujahr und Material der Laube zählen nur, wenn sie auch vorhanden ist
+        const mitLaube = document.getElementById('laube_vorhanden').checked;
+        const laubeErstellungsjahr = mitLaube ? (parseInt(document.getElementById('laube_erstellungsjahr').value) || 0) : 0;
+        const laubeMaterial = mitLaube ? document.getElementById('laube_material').value : 'holz';
         const laubeAbschreibung = (laubeMaterial === 'stein') ? 2.0 : 3.0;
         let stromWert = 0;
 
         function berechneRestwert(herstellungswert, baujahr, abschreibungProzent, minRestwertProzent) {
             if (herstellungswert <= 0) return 0;
-            const aktuellesJahr = new Date().getFullYear();
+            const aktuellesJahr = BEWERTUNGSJAHR;
             const alter = baujahr > 0 ? aktuellesJahr - baujahr : 0;
             let abschreibung = (alter * abschreibungProzent) / 100;
             if (abschreibung > 1.0) abschreibung = 1.0;
@@ -1375,13 +1493,13 @@ function berechneSummen() {
             stromWert = 80.0;
         } else if (variante === 'mit_beleg') {
             const belegWert = parseFloat(document.getElementById('strom_rechnung_betrag').value) || 0;
-            const rechnungsJahr = parseInt(document.getElementById('strom_rechnung_jahr').value) || new Date().getFullYear();
-            const hw = Math.min(belegWert, 1900);
+            const rechnungsJahr = parseInt(document.getElementById('strom_rechnung_jahr').value) || BEWERTUNGSJAHR;
+            const hw = Math.min(belegWert, RICHTWERTE.strom_betrag);
             stromWert = berechneRestwert(hw, rechnungsJahr, 3.0, 10.0);
         } else {
             // ohne_beleg
             const hw = 950.0;
-            const baujahr = laubeErstellungsjahr > 0 ? laubeErstellungsjahr : new Date().getFullYear();
+            const baujahr = laubeErstellungsjahr > 0 ? laubeErstellungsjahr : BEWERTUNGSJAHR;
             stromWert = berechneRestwert(hw, baujahr, laubeAbschreibung, 10.0);
         }
 
@@ -1394,9 +1512,7 @@ function berechneSummen() {
     }
 
     // D. Obstgehölze
-    document.querySelectorAll('.obst-gesamt').forEach(input => {
-        sumD += parseFloat(input.value) || 0;
-    });
+    sumD = obstSumme();
 
     // E. Gemüsekulturen - MIT DYNAMISCHEN PREISEN
     const gemuseEinzelpflanzen = parseInt(document.getElementById('gemuese_einzelpflanzen_anzahl').value) || 0;
@@ -1414,14 +1530,14 @@ function berechneSummen() {
     const zierF4 = parseFloat(document.getElementById('zier_f4').value) || 0;
     const rasen = parseFloat(document.getElementById('rasen').value) || 0;
     const teichFlaeche = parseFloat(document.getElementById('teich_flaeche').value) || 0;
-    const teichTyp = parseFloat(document.getElementById('teich_typ').value) || 5;
+    const teichPreis = zieranpflanzungsPreise[document.getElementById('teich_typ').value];
 
     if (zieranpflanzungsPreise.F1) sumF += zierF1 * zieranpflanzungsPreise.F1.standardpreis;
     if (zieranpflanzungsPreise.F2) sumF += zierF2 * zieranpflanzungsPreise.F2.standardpreis;
     if (zieranpflanzungsPreise.F3) sumF += zierF3 * zieranpflanzungsPreise.F3.standardpreis;
     if (zieranpflanzungsPreise.F4) sumF += zierF4 * zieranpflanzungsPreise.F4.standardpreis;
     if (zieranpflanzungsPreise.F8) sumF += rasen * zieranpflanzungsPreise.F8.standardpreis;
-    sumF += teichFlaeche * teichTyp;
+    if (teichPreis) sumF += Math.min(teichFlaeche, RICHTWERTE.teich_flaeche) * teichPreis.standardpreis;
 
     return {
         sumA: sumA, sumB: sumB, sumC: sumC, sumD: sumD, sumE: sumE, sumF: sumF,
@@ -1475,29 +1591,143 @@ function updateCompactSumme() {
     valueEl.textContent = summen.gesamt.toFixed(2) + ' €';
 }
 
+// ── Richtwerte ──────────────────────────────────────────────────────────
+
+function mengeText(v) { return String(Math.round(v * 100) / 100).replace('.', ','); }
+function betragText(v) { return v.toFixed(2).replace('.', ','); }
+
+// grenzwertHinweise liefert dieselben Texte, die der Server beim Speichern
+// festhält (RichtwertHinweise in services/berechnungs_service.go) - Änderungen
+// gehören an beide Stellen.
+function grenzwertHinweise() {
+    if (!preiseGeladen) return [];
+    const zahl = id => parseFloat(document.getElementById(id).value) || 0;
+    const an = id => document.getElementById(id).checked;
+    const hinweise = [];
+
+    if (an('laube_vorhanden')) {
+        const flaeche = zahl('laube_grundflaeche');
+        if (flaeche > RICHTWERTE.laube_flaeche) {
+            hinweise.push(`Laube: Grundfläche ${mengeText(flaeche)} m² über der Obergrenze von ${mengeText(RICHTWERTE.laube_flaeche)} m²`);
+        }
+        if (an('laube_manuell')) {
+            const prozent = mengeText(RICHTWERTE.restwert_prozent);
+            const bestaetigung = an('laube_ueberschreitung_bestaetigt') ? 'bewusst bestätigt' : 'ohne Bestätigung';
+            const grundwert = zahl('laube_herstellungswert') * flaeche * aktuellerBauindex;
+            const grenze = grundwert * RICHTWERTE.restwert_prozent / 100;
+            const zeitwert = zahl('laube_manuell_zeitwert');
+            const restwert = zahl('laube_restwert_prozent');
+            if (zeitwert > 0 && grundwert <= 0) {
+                hinweise.push(`Laube: fester Zeitwert ${betragText(zeitwert)} €, die Grenze von ${prozent} % ist ohne Herstellungswert nicht prüfbar`);
+            } else if (zeitwert > grenze + 0.005) {
+                hinweise.push(`Laube: fester Zeitwert ${betragText(zeitwert)} € über der Grenze von ${prozent} % des Grundwerts (${betragText(grenze)} €), ${bestaetigung}`);
+            } else if (zeitwert <= 0 && restwert > RICHTWERTE.restwert_prozent) {
+                hinweise.push(`Laube: Restwert ${mengeText(restwert)} % über der Grenze von ${prozent} %, ${bestaetigung}`);
+            }
+        }
+    }
+
+    if (zahl('wege_flaeche') > RICHTWERTE.wege_flaeche) {
+        hinweise.push(`Wege/Terrassen: ${mengeText(zahl('wege_flaeche'))} m² über der Obergrenze von ${mengeText(RICHTWERTE.wege_flaeche)} m²`);
+    }
+    if (an('strom_vorhanden') && an('strom_mit_beleg') && zahl('strom_rechnung_betrag') > RICHTWERTE.strom_betrag) {
+        hinweise.push(`Elektroanschluss: Rechnungsbetrag ${betragText(zahl('strom_rechnung_betrag'))} € über dem Höchstbetrag, angesetzt sind ${betragText(RICHTWERTE.strom_betrag)} €`);
+    }
+
+    const mengen = new Map();
+    document.querySelectorAll('#obst-container .obst-eintrag').forEach(function(eintrag) {
+        const art = eintrag.querySelector('.obst-art').value;
+        mengen.set(art, (mengen.get(art) || 0) + (parseFloat(eintrag.querySelector('.obst-anzahl').value) || 0));
+    });
+    mengen.forEach(function(menge, art) {
+        const info = obstPreisTabelle[art];
+        if (info && info.max_anzahl > 0 && menge > info.max_anzahl) {
+            hinweise.push(`Obstgehölze: ${mengeText(menge)} ${info.einheit} ${art} über der Höchstmenge von ${info.max_anzahl} ${info.einheit}`);
+        }
+    });
+
+    let summe = 0;
+    [['F1', 'zier_f1'], ['F2', 'zier_f2'], ['F3', 'zier_f3'], ['F4', 'zier_f4'], ['F8', 'rasen'],
+        [document.getElementById('teich_typ').value, 'teich_flaeche']].forEach(function([kategorie, id]) {
+        const flaeche = zahl(id);
+        const hoechst = (zieranpflanzungsPreise[kategorie] || {}).max_flaeche;
+        summe += flaeche;
+        if (id === 'teich_flaeche' && flaeche > RICHTWERTE.teich_flaeche) {
+            hinweise.push(`Gartenteich: ${mengeText(flaeche)} m² über der Obergrenze, bewertet sind ${mengeText(RICHTWERTE.teich_flaeche)} m²`);
+        } else if (hoechst > 0 && flaeche > hoechst) {
+            hinweise.push(`Zieranpflanzungen ${kategorie}: ${mengeText(flaeche)} m² über der Obergrenze von ${hoechst} m²`);
+        }
+    });
+    const parzelle = {{.Parzelle.Groesse}};
+    const grenze = parzelle > 0 ? Math.min(RICHTWERTE.zier_flaeche, parzelle / 3) : RICHTWERTE.zier_flaeche;
+    if (summe > grenze + 0.005) {
+        hinweise.push(`Zieranpflanzungen: insgesamt ${mengeText(summe)} m² über der Obergrenze von ${mengeText(grenze)} m² (1/3 der Parzelle, höchstens ${mengeText(RICHTWERTE.zier_flaeche)} m²)`);
+    }
+    return hinweise;
+}
+
+function updateGrenzwertHinweise() {
+    const hinweise = grenzwertHinweise();
+    document.getElementById('grenzwert-hinweise').style.display = hinweise.length ? 'block' : 'none';
+    document.getElementById('grenzwert-hinweise-liste').innerHTML = hinweise.map(h => `<li>${escapeHtml(h)}</li>`).join('');
+}
+
 // ── Wizard: Schritt-Validierung ─────────────────────────────────────────
 
+// Zahlenfelder dürfen leer sein, aber nicht unlesbar oder negativ. Das Formular
+// ist novalidate, weil der Browser Felder verborgener Schritte nicht anzeigen
+// kann; unlesbare Eingaben meldet er als leer, darum die Abfrage von validity.
+function zahlenFehler(felder) {
+    const reasons = [];
+    for (const [id, name, ganzzahl] of felder) {
+        const el = document.getElementById(id);
+        const wert = parseFloat(el.value) || 0;
+        if (el.validity.badInput) reasons.push(`${name} ist keine gültige Zahl.`);
+        else if (wert < 0) reasons.push(`${name} darf nicht negativ sein.`);
+        else if (ganzzahl && !Number.isInteger(wert)) reasons.push(`${name} muss eine ganze Zahl sein.`);
+    }
+    return reasons;
+}
+
+// jahrFehler prüft eine ausgefüllte Jahreszahl auf den Bereich, den auch der
+// Server annimmt.
+function jahrFehler(id, name) {
+    const el = document.getElementById(id);
+    const heute = new Date().getFullYear();
+    const wert = Number(el.value);
+    if (!el.validity.badInput && (el.value === '' || (Number.isInteger(wert) && wert >= FRUEHESTES_JAHR && wert <= heute))) return [];
+    return [`${name} muss eine Jahreszahl von ${FRUEHESTES_JAHR} bis ${heute} sein.`];
+}
+
 // Schritt 1 (Laube) ist gültig, wenn entweder keine Laube angegeben ist, oder
-// bei angehakter Laube Bauklasse/Erstellungsjahr/Grundfläche gefüllt sind und
-// - bei manueller Wertfestsetzung - alle 15%-Inline-Regeln erfüllt sind.
+// bei angehakter Laube alle Angaben gefüllt sind, ohne die nicht gerechnet
+// werden kann, und - bei manueller Wertfestsetzung - alle Inline-Regeln erfüllt sind.
 function validateStep1() {
     const laubeVorhanden = document.getElementById('laube_vorhanden').checked;
     if (!laubeVorhanden) {
         return {valid: true, reasons: []};
     }
 
-    const reasons = [];
+    const manuell = document.getElementById('laube_manuell').checked;
+    const reasons = jahrFehler('laube_erstellungsjahr', 'Das Erstellungsjahr').concat(zahlenFehler([
+        ['laube_grundflaeche', 'Die Grundfläche'], ['laube_herstellungswert', 'Der Herstellungswert'],
+        ...(manuell ? [['laube_restwert_prozent', 'Der Restwert'], ['laube_manuell_zeitwert', 'Der feste Zeitwert']] : []),
+    ]));
     const bauklasse = document.getElementById('laube_bauklasse').value;
     const erstellungsjahr = document.getElementById('laube_erstellungsjahr').value;
     const grundflaeche = parseFloat(document.getElementById('laube_grundflaeche').value) || 0;
 
     if (!bauklasse) reasons.push('Bauklasse fehlt.');
     if (!erstellungsjahr) reasons.push('Erstellungsjahr fehlt.');
-    if (grundflaeche <= 0) reasons.push('Grundfläche fehlt.');
+    if (grundflaeche === 0) reasons.push('Grundfläche fehlt.');
+    if (!(parseFloat(document.getElementById('laube_herstellungswert').value) || 0)
+        && !(manuell && parseFloat(document.getElementById('laube_manuell_zeitwert').value) > 0)) {
+        reasons.push('Herstellungswert fehlt.');
+    }
 
-    if (document.getElementById('laube_manuell').checked) {
+    if (manuell) {
         if (!pruefeLaubeBegruendung()) reasons.push('Begründung für manuelle Eingabe fehlt.');
-        if (!pruefeRestwertProzent()) reasons.push('Restwert-Prozent ist ungültig (max. 15 %).');
+        pruefeRestwertProzent();
         if (!pruefeLaubeManuellWertangabe()) reasons.push('Restwert-Prozent oder fester Zeitwert fehlt.');
         if (!pruefeLaubeUeberschreitung()) reasons.push('Bestätigung der 15%-Überschreitung fehlt.');
     }
@@ -1516,8 +1746,28 @@ function obstZeileIstHalbleer(eintrag) {
     return gefuellt > 0 && gefuellt < 3;
 }
 
-// Schritt 3 (Anpflanzungen) ist gültig, wenn keine Obst-Zeile halbleer ist.
+// Schritt 2 hat keine Pflichtfelder, aber Zahlen und Jahre müssen lesbar sein.
+function validateStep2() {
+    const reasons = zahlenFehler([['wege_flaeche', 'Die Fläche der Wege']]);
+    if (document.getElementById('strom_vorhanden').checked && document.getElementById('strom_mit_beleg').checked) {
+        reasons.push(...zahlenFehler([['strom_rechnung_betrag', 'Der Rechnungsbetrag']]), ...jahrFehler('strom_rechnung_jahr', 'Das Jahr der Rechnung'));
+    }
+    return {valid: reasons.length === 0, reasons: reasons};
+}
+
+// Schritt 3 (Anpflanzungen) ist gültig, wenn keine Obst-Zeile halbleer ist, alle
+// Zahlen lesbar sind und es für jede bewertete Fläche einen Preis gibt.
 function validateStep3() {
+    const zierfelder = [['zier_f1', 'F1'], ['zier_f2', 'F2'], ['zier_f3', 'F3'], ['zier_f4', 'F4'], ['rasen', 'F8'],
+        ['teich_flaeche', document.getElementById('teich_typ').value]];
+    const reasons = zahlenFehler([['gemuese_einzelpflanzen_anzahl', 'Die Anzahl der Einzelpflanzen', true],
+        ['gemuese_reihen_meter', 'Die Länge der Reihenpflanzungen'], ['kraeuter_flaeche', 'Die Kräuterfläche'],
+        ...zierfelder.map(([id, kategorie]) => [id, `Die Fläche ${kategorie}`])]);
+    zierfelder.forEach(function([id, kategorie]) {
+        if (preiseGeladen && parseFloat(document.getElementById(id).value) > 0 && !zieranpflanzungsPreise[kategorie]) {
+            reasons.push(`Für ${kategorie} ist kein Preis hinterlegt (Stammdaten, Zieranpflanzungen).`);
+        }
+    });
     let halbleer = false;
     document.querySelectorAll('#obst-container .obst-eintrag').forEach(function(eintrag) {
         if (obstZeileIstHalbleer(eintrag)) {
@@ -1525,49 +1775,37 @@ function validateStep3() {
         }
     });
     if (halbleer) {
-        return {valid: false, reasons: ['Bitte alle Obst-Zeilen vollständig ausfüllen (Art, Anzahl, Einzelpreis) oder unvollständige Zeilen entfernen.']};
+        reasons.push('Bitte alle Obst-Zeilen vollständig ausfüllen (Art, Anzahl, Einzelpreis) oder unvollständige Zeilen entfernen.');
     }
-    return {valid: true, reasons: []};
+    return {valid: reasons.length === 0, reasons: reasons};
 }
+
+const SCHRITT_PRUEFUNGEN = {1: validateStep1, 2: validateStep2, 3: validateStep3};
 
 // Aktualisiert die "Weiter"-Buttons (disabled + sichtbare Begründung) anhand
-// der aktuellen Schritt-Validität. Schritt 2 hat keine eigenen Pflichtfelder
-// und ist daher immer gültig.
+// der aktuellen Schritt-Validität.
 function updateStepValidity() {
-    const v1 = validateStep1();
-    const btn1 = document.getElementById('wz-weiter-1');
-    const grund1 = document.getElementById('wz-weiter-1-grund');
-    if (btn1) {
-        btn1.disabled = !v1.valid;
-    }
-    if (grund1) {
-        grund1.textContent = v1.valid ? '' : v1.reasons.join(' ');
-        grund1.style.display = v1.valid ? 'none' : 'block';
-    }
-
-    const v3 = validateStep3();
-    const btn3 = document.getElementById('wz-weiter-3');
-    const grund3 = document.getElementById('wz-weiter-3-grund');
-    if (btn3) {
-        btn3.disabled = !v3.valid;
-    }
-    if (grund3) {
-        grund3.textContent = v3.valid ? '' : v3.reasons.join(' ');
-        grund3.style.display = v3.valid ? 'none' : 'block';
+    for (const [schritt, pruefe] of Object.entries(SCHRITT_PRUEFUNGEN)) {
+        const v = pruefe();
+        document.getElementById('wz-weiter-' + schritt).disabled = !v.valid;
+        const grund = document.getElementById(`wz-weiter-${schritt}-grund`);
+        grund.textContent = v.reasons.join(' ');
+        grund.style.display = v.valid ? 'none' : 'block';
     }
 }
 
-// wizardSync bündelt die beiden Dinge, die bei jeder Formular-Änderung
-// aktualisiert werden müssen: die Live-Summenleiste und die
+// wizardSync bündelt, was bei jeder Formular-Änderung aktualisiert werden muss:
+// die Live-Summenleiste, die Hinweise zu Richtwerten und die
 // "Weiter"-Button-Zustände. An das Formular per Event-Delegation gebunden
 // (siehe unten), damit auch dynamisch hinzugefügte Obst-Zeilen erfasst werden.
 function wizardSync() {
     updateCompactSumme();
+    updateGrenzwertHinweise();
     updateStepValidity();
 }
 
-document.querySelector('form').addEventListener('input', wizardSync);
-document.querySelector('form').addEventListener('change', wizardSync);
+document.getElementById('wertermittlungForm').addEventListener('input', wizardSync);
+document.getElementById('wertermittlungForm').addEventListener('change', wizardSync);
 
 // buildZusammenfassung befüllt die kompakte Eingabe-Übersicht in Schritt 4,
 // damit vor dem Speichern nicht durch alle Schritte zurückgeblättert werden muss.
@@ -1680,10 +1918,7 @@ function stepperClick(step) {
 // laufenden disabled-Absicherung durch updateStepValidity) und schalten den
 // Folgeschritt frei.
 function weiterClick(fromStep) {
-    let ok = true;
-    if (fromStep === 1) ok = validateStep1().valid;
-    if (fromStep === 3) ok = validateStep3().valid;
-    if (!ok) return;
+    if (!SCHRITT_PRUEFUNGEN[fromStep]().valid) return;
 
     maxUnlocked = Math.max(maxUnlocked, fromStep + 1);
     goToStep(fromStep + 1);

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net"
 	"net/http"
 	"strings"
 )
@@ -9,8 +10,13 @@ const (
 	// maxRequestBody deckelt gewoehnliche Formular-Requests.
 	maxRequestBody = 4 << 20 // 4 MiB
 	// maxUploadBody gilt fuer die Routen, die Dateien entgegennehmen
-	// (CSV-Import, Backup-Restore und -Pruefung).
-	maxUploadBody = 64 << 20 // 64 MiB
+	// (CSV-Import, Backup-Restore und -Pruefung). Ein Backup ist durch die
+	// Base64-Kodierung ein Drittel groesser als die Datenbank; 256 MiB reichen
+	// also fuer 192 MiB. Mehr waere mit den in DOCKER_DEPLOYMENT.md empfohlenen
+	// 512 MB Arbeitsspeicher nicht zu verarbeiten: AES-GCM braucht die Datenbank
+	// einmal ganz im Speicher. Denselben Wert nennen SECURITY.md (nginx),
+	// DOCKER_DEPLOYMENT.md und templates/admin_backup.html.
+	maxUploadBody = 256 << 20 // 256 MiB
 )
 
 // uploadPaths sind die Routen, die per Multipart Dateien annehmen.
@@ -44,6 +50,25 @@ func LimitRequestBody(next http.Handler) http.Handler {
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+// LocalHostOnly nimmt nur Anfragen an, die über localhost adressiert sind
+// (Desktop-Modus). Die Bindung an das Loopback-Interface reicht nicht: eine
+// fremde Webseite kann ihren eigenen Namen auf 127.0.0.1 zeigen lassen
+// (DNS-Rebinding) und gilt der Herkunftsprüfung dann als dieselbe Seite.
+func LocalHostOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if name, _, err := net.SplitHostPort(host); err == nil {
+			host = name
+		}
+		switch strings.ToLower(strings.Trim(host, "[]")) {
+		case "localhost", "127.0.0.1", "::1":
+			next.ServeHTTP(w, r)
+		default:
+			http.Error(w, "Gartenamt ist im Desktop-Modus nur über localhost erreichbar", http.StatusForbidden)
+		}
 	})
 }
 

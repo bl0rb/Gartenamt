@@ -2,11 +2,13 @@ package services
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +37,10 @@ const (
 	// sich eine Sitzung durch regelmäßige Aufrufe unbegrenzt verlängern.
 	sessionIdleTimeout = 24 * time.Hour
 	sessionMaxLifetime = 7 * 24 * time.Hour
+
+	// passwordSlotWait begrenzt, wie lange eine Anmeldung auf einen freien
+	// Platz für die rechenintensive Passwortprüfung wartet.
+	passwordSlotWait = 5 * time.Second
 )
 
 type failedLoginState struct {
@@ -45,6 +51,21 @@ type failedLoginState struct {
 
 // ErrLoginThrottled signalisiert eine aktive Login-Sperre nach zu vielen Fehlversuchen.
 var ErrLoginThrottled = errors.New("zu viele fehlgeschlagene Anmeldeversuche - bitte später erneut versuchen")
+
+// ErrAccountLocked und ErrIPLocked meldet der Fehlversuch, der die jeweilige
+// Sperre auslöst. Weitere Versuche erhalten nur noch ErrLoginThrottled.
+var (
+	ErrAccountLocked = fmt.Errorf("konto gesperrt: %w", ErrLoginThrottled)
+	ErrIPLocked      = fmt.Errorf("IP-Adresse gesperrt: %w", ErrLoginThrottled)
+)
+
+// ErrLoginBusy signalisiert, dass zu viele Passwortprüfungen gleichzeitig laufen.
+var ErrLoginBusy = errors.New("zu viele gleichzeitige Anmeldungen - bitte gleich erneut versuchen")
+
+// ErrSessionUnverified signalisiert, dass sich eine Sitzung wegen eines
+// Datenbankfehlers gerade nicht prüfen lässt. Sie ist damit weder gültig noch
+// beendet.
+var ErrSessionUnverified = errors.New("sitzung kann gerade nicht geprüft werden")
 
 // Session repräsentiert eine Benutzersitzung
 type Session struct {
@@ -59,18 +80,40 @@ type Session struct {
 	MustChangePassword bool
 }
 
+// ExpiresAt ist der Zeitpunkt, zu dem die Sitzung ohne weitere Aktivität endet.
+func (s *Session) ExpiresAt() time.Time {
+	idle, lifetime := s.LastSeen.Add(sessionIdleTimeout), s.CreatedAt.Add(sessionMaxLifetime)
+	if lifetime.Before(idle) {
+		return lifetime
+	}
+	return idle
+}
+
+// WarnDelayMillis liefert die Zeit bis zur Ablaufwarnung im Layout: eine Stunde
+// vor dem Ende der Sitzung, bei kürzerer Restlaufzeit sofort.
+func (s *Session) WarnDelayMillis() int64 {
+	return max(0, time.Until(s.ExpiresAt().Add(-time.Hour)).Milliseconds())
+}
+
 // AuthService verwaltet Authentifizierung und Sessions
 type AuthService struct {
 	sessions     map[string]*Session
 	failedLogins map[string]*failedLoginState
 	mutex        sync.RWMutex
+
+	// passwordSlots begrenzt gleichzeitige bcrypt-Läufe, damit Anmeldeversuche
+	// nicht alle Kerne belegen.
+	passwordSlots    chan struct{}
+	passwordSlotWait time.Duration
 }
 
 // NewAuthService erstellt einen neuen Auth-Service
 func NewAuthService() *AuthService {
 	service := &AuthService{
-		sessions:     make(map[string]*Session),
-		failedLogins: make(map[string]*failedLoginState),
+		sessions:         make(map[string]*Session),
+		failedLogins:     make(map[string]*failedLoginState),
+		passwordSlots:    make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2)),
+		passwordSlotWait: passwordSlotWait,
 	}
 
 	// Cleanup-Routine für abgelaufene Sessions
@@ -79,36 +122,37 @@ func NewAuthService() *AuthService {
 	return service
 }
 
-// Login authentifiziert einen Benutzer und erstellt eine Session
+// Login authentifiziert einen Benutzer und erstellt eine Session. Die
+// zurückgegebene Session ist der gespeicherte Eintrag: solange der Client ihre
+// ID nicht kennt, greift keine andere Anfrage darauf zu.
 func (as *AuthService) Login(username, password, ipAddress, userAgent string) (*Session, error) {
+	// Vor Zählern und Logs: der Name ist ohne Anmeldung frei wählbar.
+	if err := models.ValidateUsername(username); err != nil {
+		return nil, err
+	}
+
 	// Zwei getrennte Zähler: einer pro Konto, einer pro Absender-IP. Eine
 	// Sperre allein pro Kombination ließe sich umgehen, indem der Angreifer
 	// die Quelladresse wechselt - im LAN ist das trivial.
 	keys := throttleKeys(username, ipAddress)
-	if err := as.checkLoginThrottle(keys); err != nil {
+	lockErr, err := as.reserveLoginAttempt(keys)
+	if err != nil {
 		return nil, err
 	}
 
-	// Benutzer aus Datenbank laden
-	user, err := models.GetUserByUsername(username)
-	if err != nil {
-		// Ohne diesen Vergleich antwortet die Anmeldung bei unbekanntem
-		// Benutzer sofort, bei bekanntem erst nach dem bcrypt-Durchlauf -
-		// die Antwortzeit verrät damit, welche Konten existieren.
-		models.ConsumeDummyPasswordTime(password)
-		as.recordFailedLogin(keys)
-		log.Printf("Login-Versuch fehlgeschlagen für Benutzer: %s - %v", username, err)
-		return nil, errors.New("ungültige Anmeldedaten")
+	user, err := as.checkCredentials(username, password)
+	switch {
+	case errors.Is(err, ErrLoginBusy):
+		// Ohne Passwortprüfung war es kein Fehlversuch.
+		as.releaseLoginAttempt(keys)
+		return nil, err
+	case err != nil && lockErr != nil:
+		return nil, lockErr
+	case err != nil:
+		return nil, err
 	}
 
-	// Passwort validieren
-	if !user.ValidatePassword(password) {
-		as.recordFailedLogin(keys)
-		log.Printf("Falsches Passwort für Benutzer: %s", username)
-		return nil, errors.New("ungültige Anmeldedaten")
-	}
-
-	as.resetFailedLogins(keys)
+	as.settleSuccessfulLogin(keys)
 
 	// Bestehende Sessions für diesen Benutzer löschen
 	as.InvalidateUserSessions(user.ID)
@@ -139,21 +183,55 @@ func (as *AuthService) Login(username, password, ipAddress, userAgent string) (*
 	// Last-Login in Datenbank aktualisieren
 	user.UpdateLastLogin()
 
-	log.Printf("Erfolgreicher Login: %s (Session: %s)", user.Username, sessionID[:8])
+	log.Printf("Erfolgreicher Login: %q (Session: %s)", user.Username, sessionID[:8])
 	return session, nil
 }
 
-// ValidateSession überprüft eine Session und verlängert sie
+// checkCredentials lädt den Benutzer und prüft sein Passwort. Ist innerhalb der
+// Wartezeit kein Platz für die Prüfung frei, liefert es ErrLoginBusy.
+func (as *AuthService) checkCredentials(username, password string) (*models.User, error) {
+	timer := time.NewTimer(as.passwordSlotWait)
+	defer timer.Stop()
+	select {
+	case as.passwordSlots <- struct{}{}:
+		defer func() { <-as.passwordSlots }()
+	case <-timer.C:
+		return nil, ErrLoginBusy
+	}
+
+	// Benutzer aus Datenbank laden
+	user, err := models.GetUserByUsername(username)
+	if err != nil {
+		// Ohne diesen Vergleich antwortet die Anmeldung bei unbekanntem
+		// Benutzer sofort, bei bekanntem erst nach dem bcrypt-Durchlauf -
+		// die Antwortzeit verrät damit, welche Konten existieren.
+		models.ConsumeDummyPasswordTime(password)
+		log.Printf("Login-Versuch fehlgeschlagen für Benutzer: %q - %v", username, err)
+		return nil, errors.New("ungültige Anmeldedaten")
+	}
+
+	// Passwort validieren
+	if !user.ValidatePassword(password) {
+		log.Printf("Falsches Passwort für Benutzer: %q", username)
+		return nil, errors.New("ungültige Anmeldedaten")
+	}
+
+	return user, nil
+}
+
+// ValidateSession überprüft eine Session, gleicht sie mit dem Konto in der
+// Datenbank ab und verlängert sie. Deaktivierte Konten verlieren den Zugriff
+// damit sofort, geänderte Rollen gelten ab der nächsten Anfrage. Der Name muss
+// ebenfalls passen: nach einem Restore kann unter derselben ID jemand anderes
+// stehen. Geliefert wird eine Kopie, weil parallele Anfragen derselben Sitzung
+// den Eintrag ändern.
 func (as *AuthService) ValidateSession(sessionID string) (*Session, error) {
 	if sessionID == "" {
 		return nil, errors.New("keine Session-ID")
 	}
 
-	as.mutex.RLock()
-	session, exists := as.sessions[sessionID]
-	as.mutex.RUnlock()
-
-	if !exists {
+	session := as.GetSessionInfo(sessionID)
+	if session == nil {
 		return nil, errors.New("session nicht gefunden")
 	}
 
@@ -168,22 +246,29 @@ func (as *AuthService) ValidateSession(sessionID string) (*Session, error) {
 		return nil, errors.New("session hat die maximale Laufzeit erreicht")
 	}
 
-	// LastSeen aktualisieren
-	as.mutex.Lock()
-	session.LastSeen = time.Now()
-	as.mutex.Unlock()
+	user, err := models.GetUserByID(session.UserID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (!user.Active || user.Username != session.Username)) {
+		as.InvalidateSession(sessionID)
+		return nil, errors.New("konto nicht vorhanden, deaktiviert oder umbenannt")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSessionUnverified, err)
+	}
 
-	return session, nil
-}
-
-// ClearMustChangePassword hebt die erzwungene Passwortänderung für eine
-// laufende Session auf (nach erfolgreicher Passwortänderung).
-func (as *AuthService) ClearMustChangePassword(sessionID string) {
 	as.mutex.Lock()
 	defer as.mutex.Unlock()
-	if session, exists := as.sessions[sessionID]; exists {
-		session.MustChangePassword = false
+
+	// Die Sitzung kann während der Datenbankabfrage beendet worden sein.
+	stored, exists := as.sessions[sessionID]
+	if !exists {
+		return nil, errors.New("session nicht gefunden")
 	}
+	stored.Role = user.Role
+	stored.MustChangePassword = user.MustChangePassword
+	stored.LastSeen = time.Now()
+
+	current := *stored
+	return &current, nil
 }
 
 // InvalidateSession beendet eine Session
@@ -192,7 +277,7 @@ func (as *AuthService) InvalidateSession(sessionID string) {
 	defer as.mutex.Unlock()
 
 	if session, exists := as.sessions[sessionID]; exists {
-		log.Printf("Session beendet: %s (Benutzer: %s)", sessionID[:8], session.Username)
+		log.Printf("Session beendet: %s (Benutzer: %q)", sessionID[:8], session.Username)
 		delete(as.sessions, sessionID)
 	}
 }
@@ -202,25 +287,27 @@ func (as *AuthService) Logout(sessionID string) {
 	as.InvalidateSession(sessionID)
 }
 
-// GetSessionInfo gibt Session-Informationen zurück
+// GetSessionInfo gibt eine Kopie der Session zurück, nil wenn es sie nicht gibt
 func (as *AuthService) GetSessionInfo(sessionID string) *Session {
 	as.mutex.RLock()
 	defer as.mutex.RUnlock()
 
 	if session, exists := as.sessions[sessionID]; exists {
-		return session
+		current := *session
+		return &current
 	}
 	return nil
 }
 
-// GetActiveSessions gibt alle aktiven Sessions zurück (für Admin)
+// GetActiveSessions gibt Kopien aller aktiven Sessions zurück (für Admin)
 func (as *AuthService) GetActiveSessions() []*Session {
 	as.mutex.RLock()
 	defer as.mutex.RUnlock()
 
 	var sessions []*Session
 	for _, session := range as.sessions {
-		sessions = append(sessions, session)
+		current := *session
+		sessions = append(sessions, &current)
 	}
 	return sessions
 }
@@ -236,6 +323,16 @@ func (as *AuthService) InvalidateUserSessions(userID int) {
 			delete(as.sessions, sessionID)
 		}
 	}
+}
+
+// InvalidateAllSessions beendet alle Sessions, z.B. nach einem Restore, der die
+// Benutzertabelle ersetzt.
+func (as *AuthService) InvalidateAllSessions() {
+	as.mutex.Lock()
+	defer as.mutex.Unlock()
+
+	log.Printf("Alle Sessions beendet: %d", len(as.sessions))
+	clear(as.sessions)
 }
 
 // InvalidateOtherUserSessions beendet alle Sessions eines Benutzers außer der
@@ -256,38 +353,36 @@ func (as *AuthService) InvalidateOtherUserSessions(userID int, keepSessionID str
 
 // throttleKey ist ein Zähler-Schlüssel mit eigener Schwelle.
 type throttleKey struct {
-	key   string
-	limit int
+	key     string
+	limit   int
+	lockErr error // Fehler des Versuchs, der die Sperre auslöst
 }
 
-// throttleKeys liefert die Zähler eines Anmeldeversuchs: einen für das Konto
-// und einen für die Absender-IP, jeweils mit eigener Schwelle.
+// throttleKeys liefert die Zähler eines Anmeldeversuchs: zuerst den für das
+// Konto, dann den für die Absender-IP, jeweils mit eigener Schwelle.
 func throttleKeys(username, ipAddress string) []throttleKey {
 	return []throttleKey{
-		{"user:" + strings.ToLower(strings.TrimSpace(username)), maxFailedLoginsPerAccount},
-		{"ip:" + ipAddress, maxFailedLoginsPerIP},
+		{"user:" + strings.ToLower(strings.TrimSpace(username)), maxFailedLoginsPerAccount, ErrAccountLocked},
+		{"ip:" + ipAddress, maxFailedLoginsPerIP, ErrIPLocked},
 	}
 }
 
-// checkLoginThrottle blockiert Logins, solange eine der Sperren aktiv ist.
-func (as *AuthService) checkLoginThrottle(keys []throttleKey) error {
-	as.mutex.RLock()
-	defer as.mutex.RUnlock()
-
-	now := time.Now()
-	for _, k := range keys {
-		if state, exists := as.failedLogins[k.key]; exists && now.Before(state.LockedUntil) {
-			return ErrLoginThrottled
-		}
-	}
-	return nil
-}
-
-func (as *AuthService) recordFailedLogin(keys []throttleKey) {
+// reserveLoginAttempt blockiert Logins, solange eine der Sperren aktiv ist, und
+// zählt den Versuch sonst sofort als Fehlversuch. Beides geschieht in einem
+// Schritt vor der Passwortprüfung: würde erst danach gezählt, kämen beliebig
+// viele parallele Versuche an der Sperre vorbei. Erreicht der Versuch eine
+// Schwelle, liefert lockErr den Fehler, der gilt, wenn er tatsächlich scheitert.
+func (as *AuthService) reserveLoginAttempt(keys []throttleKey) (lockErr, err error) {
 	as.mutex.Lock()
 	defer as.mutex.Unlock()
 
 	now := time.Now()
+	for _, k := range keys {
+		if state, exists := as.failedLogins[k.key]; exists && now.Before(state.LockedUntil) {
+			return nil, ErrLoginThrottled
+		}
+	}
+
 	for _, k := range keys {
 		state, exists := as.failedLogins[k.key]
 		// Zähler nur neu beginnen, wenn der letzte Fehlversuch länger als das
@@ -301,12 +396,33 @@ func (as *AuthService) recordFailedLogin(keys []throttleKey) {
 		state.LastAttempt = now
 		if state.Count >= k.limit && now.After(state.LockedUntil) {
 			state.LockedUntil = now.Add(loginLockoutTime)
-			log.Printf("Login gesperrt für %s (%d Fehlversuche, Sperre bis %s)",
-				k.key, state.Count, state.LockedUntil.Format("15:04:05"))
+			lockErr = k.lockErr
 		}
 	}
 
 	as.pruneFailedLoginsLocked(now)
+	return lockErr, nil
+}
+
+// releaseLoginAttempt nimmt einen gezählten Versuch zurück, samt einer Sperre,
+// die nur seinetwegen besteht.
+func (as *AuthService) releaseLoginAttempt(keys []throttleKey) {
+	as.mutex.Lock()
+	defer as.mutex.Unlock()
+
+	for _, k := range keys {
+		state, exists := as.failedLogins[k.key]
+		if !exists {
+			continue
+		}
+		state.Count--
+		if state.Count < k.limit {
+			state.LockedUntil = time.Time{}
+		}
+		if state.Count <= 0 {
+			delete(as.failedLogins, k.key)
+		}
+	}
 }
 
 // pruneFailedLoginsLocked hält die Tabelle klein: zuerst fallen abgelaufene
@@ -338,12 +454,15 @@ func (as *AuthService) pruneFailedLoginsLocked(now time.Time) {
 	}
 }
 
-func (as *AuthService) resetFailedLogins(keys []throttleKey) {
+// settleSuccessfulLogin setzt nach einer Anmeldung den Zähler des Kontos
+// zurück. Der IP-Zähler verliert nur den eigenen Versuch: sonst könnte jeder mit
+// einem gültigen Konto die IP-Sperre beliebig oft aufheben.
+func (as *AuthService) settleSuccessfulLogin(keys []throttleKey) {
+	as.releaseLoginAttempt(keys)
+
 	as.mutex.Lock()
 	defer as.mutex.Unlock()
-	for _, k := range keys {
-		delete(as.failedLogins, k.key)
-	}
+	delete(as.failedLogins, keys[0].key)
 }
 
 func (as *AuthService) cleanupExpiredSessions() {

@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"bytes"
 	"github.com/bl0rb/gartenamt/middleware"
 	"github.com/bl0rb/gartenamt/models"
 	"html/template"
 	"io/fs"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -84,6 +86,28 @@ func LoadTemplateWithFuncs(funcMap template.FuncMap, filenames ...string) (*temp
 	return tmpl, nil
 }
 
+// renderTemplate rendert tmpl vollständig in einen Puffer und schreibt die
+// Seite erst danach. Ein Laufzeitfehler im Template ergibt so eine Fehlerseite
+// mit Status 500 statt einer mitten im Markup abgebrochenen Seite mit Status 200.
+func renderTemplate(w http.ResponseWriter, r *http.Request, tmpl *template.Template, data map[string]interface{}) {
+	var page bytes.Buffer
+	if err := tmpl.Execute(&page, data); err != nil {
+		log.Printf("ERROR: Template-Ausführung für %q fehlgeschlagen: %v", r.URL.Path, err)
+		RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Die Seite konnte nicht dargestellt werden.", "/")
+		return
+	}
+	writePage(w, http.StatusOK, &page)
+}
+
+// writePage schreibt eine fertig gerenderte HTML-Seite.
+func writePage(w http.ResponseWriter, status int, page *bytes.Buffer) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if _, err := page.WriteTo(w); err != nil {
+		log.Printf("Seite konnte nicht vollständig gesendet werden: %v", err)
+	}
+}
+
 // Get/Set embedded filesystem (set from main.go)
 var embeddedFSGlobal fs.FS
 
@@ -123,8 +147,6 @@ func AddSessionToData(r *http.Request, data map[string]interface{}) map[string]i
 
 	section := ""
 	switch {
-	case r.URL.Path == "/admin" || r.URL.Path == "/admin/":
-		section = "dashboard"
 	case strings.HasPrefix(r.URL.Path, "/admin/obstarten"):
 		section = "obstarten"
 	case strings.HasPrefix(r.URL.Path, "/admin/zieranpflanzungen"):
@@ -135,12 +157,8 @@ func AddSessionToData(r *http.Request, data map[string]interface{}) map[string]i
 		section = "verwaltung"
 	case strings.HasPrefix(r.URL.Path, "/admin/users"):
 		section = "users"
-	case strings.HasPrefix(r.URL.Path, "/admin/invoices"):
-		section = "invoices"
-	case strings.HasPrefix(r.URL.Path, "/admin/parzellen"):
-		section = "parzellen"
-	case strings.HasPrefix(r.URL.Path, "/admin/protokolle"):
-		section = "protokolle"
+	case strings.HasPrefix(r.URL.Path, "/admin/parzellenstruktur"):
+		section = "parzellenstruktur"
 	case strings.HasPrefix(r.URL.Path, "/admin/backup"):
 		section = "backup"
 	case strings.HasPrefix(r.URL.Path, "/admin/audit-log"):
@@ -150,5 +168,33 @@ func AddSessionToData(r *http.Request, data map[string]interface{}) map[string]i
 	}
 
 	data["AdminSection"] = section
+
+	// NavSection steuert den aktiven Zustand in der Top-Nav (layout.html).
+	// Eigentümer-Entscheidung 26.08.2026: die fachlichen Bereiche liegen
+	// top-level, /admin ist nur noch technische + strukturelle Administration
+	// - die Top-Nav braucht darum eine eigene, von AdminSection unabhängige
+	// Ableitung aus dem URL-Pfad.
+	navSection := ""
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/dashboard"):
+		navSection = "dashboard"
+	case strings.HasPrefix(r.URL.Path, "/parzellen"),
+		strings.HasPrefix(r.URL.Path, "/inspektion"),
+		strings.HasPrefix(r.URL.Path, "/wertermittlung"),
+		// "/protokoll/" mit Slash, nicht bloß "/protokoll" - sonst würde das
+		// auch die eigenständige Übersicht /protokolle treffen (Punkt 10),
+		// die kein Unterpfad von /parzellen ist und darum keinen aktiven
+		// Nav-Zustand erzeugen soll.
+		strings.HasPrefix(r.URL.Path, "/protokoll/"),
+		strings.HasPrefix(r.URL.Path, "/wasser"),
+		strings.HasPrefix(r.URL.Path, "/strom"):
+		navSection = "parzellen"
+	case strings.HasPrefix(r.URL.Path, "/abrechnung"):
+		navSection = "abrechnung"
+	case strings.HasPrefix(r.URL.Path, "/admin"):
+		navSection = "admin"
+	}
+
+	data["NavSection"] = navSection
 	return data
 }

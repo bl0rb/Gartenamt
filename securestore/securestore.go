@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -75,6 +76,10 @@ func loadKey() ([]byte, error) {
 			return
 		}
 
+		// Bei einer Neuinstallation ist das normal. Fehlt die Datei aber nach
+		// einem Umzug, sind alle bisherigen Backups und Mail-Passwörter unlesbar.
+		log.Printf("⚠️  Kein Schlüssel vorhanden, neuer Schlüssel angelegt: %s. Backups und Mail-Passwörter "+
+			"einer früheren Installation sind nur mit deren Schlüsseldatei lesbar.", keyPath)
 		keyData = generated
 		keySrc = "generated:file:" + keyPath
 	})
@@ -111,33 +116,46 @@ func EncryptString(plainText string) (string, error) {
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-// EncryptBytes encrypts arbitrary byte payloads with AES-GCM.
-func EncryptBytes(plain []byte) ([]byte, error) {
-	key, err := loadKey()
+// NonceSize is the space EncryptInPlace needs in front of the plaintext.
+const NonceSize = 12
+
+// EncryptInPlace encrypts buf[NonceSize:] with AES-GCM and returns nonce and
+// ciphertext. The plaintext is overwritten; with 16 spare bytes of capacity no
+// second copy is allocated, which matters for database backups.
+func EncryptInPlace(buf []byte) ([]byte, error) {
+	if len(buf) < NonceSize {
+		return nil, errors.New("buffer too short")
+	}
+	gcm, err := newGCM()
 	if err != nil {
 		return nil, err
 	}
 
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	nonce := make([]byte, gcm.NonceSize())
+	nonce := buf[:NonceSize]
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-
-	return gcm.Seal(nonce, nonce, plain, nil), nil
+	return gcm.Seal(nonce, nonce, buf[NonceSize:], nil), nil
 }
 
-// DecryptBytes decrypts byte payloads previously encrypted by EncryptBytes.
+// DecryptBytes decrypts payloads created by EncryptInPlace. The result reuses
+// the storage of cipherPayload.
 func DecryptBytes(cipherPayload []byte) ([]byte, error) {
+	gcm, err := newGCM()
+	if err != nil {
+		return nil, err
+	}
+
+	if len(cipherPayload) < NonceSize {
+		return nil, errors.New("ciphertext too short")
+	}
+
+	nonce := cipherPayload[:NonceSize]
+	message := cipherPayload[NonceSize:]
+	return gcm.Open(message[:0], nonce, message, nil)
+}
+
+func newGCM() (cipher.AEAD, error) {
 	key, err := loadKey()
 	if err != nil {
 		return nil, err
@@ -147,19 +165,7 @@ func DecryptBytes(cipherPayload []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(cipherPayload) < gcm.NonceSize() {
-		return nil, errors.New("ciphertext too short")
-	}
-
-	nonce := cipherPayload[:gcm.NonceSize()]
-	message := cipherPayload[gcm.NonceSize():]
-	return gcm.Open(nil, nonce, message, nil)
+	return cipher.NewGCM(block)
 }
 
 func DecryptString(cipherText string) (string, error) {
