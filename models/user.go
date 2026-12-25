@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -383,20 +385,51 @@ func SetInitialPassword(userID int, password string) error {
 	return err
 }
 
+// ErrLastActiveAdmin verhindert, dass sich der Verein aussperrt: ohne aktiven
+// Administrator kann niemand mehr Administratoren verwalten.
+var ErrLastActiveAdmin = errors.New("der letzte aktive Administrator kann nicht deaktiviert oder herabgestuft werden")
+
+// notLastActiveAdmin ist die Bedingung dazu. Sie steht in der Änderung selbst,
+// damit sich auch zwei Administratoren nicht gleichzeitig gegenseitig sperren.
+const notLastActiveAdmin = `(role <> 'admin' OR active = 0 OR EXISTS (
+	SELECT 1 FROM users andere WHERE andere.id <> users.id AND andere.role = 'admin' AND andere.active = 1))`
+
+// IsLastActiveAdmin prüft, ob ein Konto der letzte aktive Administrator ist.
+func IsLastActiveAdmin(id int) (bool, error) {
+	var count int
+	err := DB.QueryRow(`SELECT COUNT(*) FROM users WHERE id = ? AND NOT `+notLastActiveAdmin, id).Scan(&count)
+	return count > 0, err
+}
+
 // UpdateUser updates user information (admin only)
 func UpdateUser(id int, username, email, role string, active bool) error {
 	role = NormalizeRole(role)
+	bleibtAdmin := active && role == string(RoleAdmin)
 
-	query := `UPDATE users SET username = ?, email = ?, role = ?, active = ? WHERE id = ?`
-	_, err := DB.Exec(query, username, email, role, active, id)
-	return err
+	query := `UPDATE users SET username = ?, email = ?, role = ?, active = ? WHERE id = ? AND (? OR ` + notLastActiveAdmin + `)`
+	return requireAdminLeft(DB.Exec(query, username, email, role, active, id, bleibtAdmin))
 }
 
 // DeactivateUser deactivates a user account
 func DeactivateUser(id int) error {
-	query := `UPDATE users SET active = 0 WHERE id = ?`
-	_, err := DB.Exec(query, id)
-	return err
+	query := `UPDATE users SET active = 0 WHERE id = ? AND ` + notLastActiveAdmin
+	return requireAdminLeft(DB.Exec(query, id))
+}
+
+// requireAdminLeft übersetzt "keine Zeile geändert" in ErrLastActiveAdmin.
+// Konten werden nie gelöscht, die Zeile kann also nur an der Bedingung scheitern.
+func requireAdminLeft(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return ErrLastActiveAdmin
+	}
+	return nil
 }
 
 // ReactivateUser reactivates a user account
@@ -405,6 +438,26 @@ func ReactivateUser(id int) error {
 	_, err := DB.Exec(query, id)
 	return err
 }
+
+// maxUsernameLength begrenzt Benutzernamen: der Name aus dem Login-Formular
+// landet ohne Anmeldung in Logs und in der Sperrtabelle.
+const maxUsernameLength = 128
+
+// ErrInvalidUsername meldet einen überlangen Namen oder Steuerzeichen.
+var ErrInvalidUsername = errors.New("Benutzername ist ungültig (höchstens 128 Zeichen, keine Steuerzeichen)")
+
+// ValidateUsername prüft Länge und Zeichen eines Benutzernamens.
+func ValidateUsername(username string) error {
+	if !utf8.ValidString(username) || utf8.RuneCountInString(username) > maxUsernameLength ||
+		strings.ContainsFunc(username, unicode.IsControl) {
+		return ErrInvalidUsername
+	}
+	return nil
+}
+
+// maxPasswordBytes ist die Grenze von bcrypt. Umlaute und andere Zeichen
+// außerhalb von ASCII belegen mehrere Bytes.
+const maxPasswordBytes = 72
 
 // weakPasswords sind offensichtliche Kandidaten, die trotz ausreichender
 // Laenge nicht zugelassen werden.
@@ -436,6 +489,10 @@ func ValidatePassword(password string) error {
 func ValidatePasswordForUser(password, username string) error {
 	if len([]rune(password)) < 10 {
 		return errors.New("passwort muss mindestens 10 Zeichen lang sein")
+	}
+
+	if len(password) > maxPasswordBytes {
+		return errors.New("passwort ist zu lang: höchstens 72 Zeichen, Umlaute und Sonderzeichen zählen mehrfach")
 	}
 
 	lower := strings.ToLower(password)

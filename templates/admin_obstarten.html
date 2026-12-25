@@ -8,6 +8,10 @@
             </a>
         </div>
 
+        {{if .Error}}
+        <div class="alert alert-danger" role="alert"><i class="fas fa-exclamation-triangle"></i> {{.Error}} Es wurde nichts gespeichert.</div>
+        {{end}}
+
         <p class="text-muted">
             Die Kategorien (E1–E11) und Bewertungssätze entsprechen im Standard den Hamburger Richtlinien
             und können hier für andere Landesverbände angepasst werden.

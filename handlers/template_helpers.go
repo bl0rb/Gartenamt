@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"bytes"
 	"github.com/bl0rb/gartenamt/middleware"
 	"github.com/bl0rb/gartenamt/models"
 	"html/template"
 	"io/fs"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -82,6 +84,28 @@ func LoadTemplateWithFuncs(funcMap template.FuncMap, filenames ...string) (*temp
 	}
 
 	return tmpl, nil
+}
+
+// renderTemplate rendert tmpl vollständig in einen Puffer und schreibt die
+// Seite erst danach. Ein Laufzeitfehler im Template ergibt so eine Fehlerseite
+// mit Status 500 statt einer mitten im Markup abgebrochenen Seite mit Status 200.
+func renderTemplate(w http.ResponseWriter, r *http.Request, tmpl *template.Template, data map[string]interface{}) {
+	var page bytes.Buffer
+	if err := tmpl.Execute(&page, data); err != nil {
+		log.Printf("ERROR: Template-Ausführung für %q fehlgeschlagen: %v", r.URL.Path, err)
+		RenderErrorPage(w, r, http.StatusInternalServerError, "Es ist ein Fehler aufgetreten", "Die Seite konnte nicht dargestellt werden.", "/")
+		return
+	}
+	writePage(w, http.StatusOK, &page)
+}
+
+// writePage schreibt eine fertig gerenderte HTML-Seite.
+func writePage(w http.ResponseWriter, status int, page *bytes.Buffer) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if _, err := page.WriteTo(w); err != nil {
+		log.Printf("Seite konnte nicht vollständig gesendet werden: %v", err)
+	}
 }
 
 // Get/Set embedded filesystem (set from main.go)

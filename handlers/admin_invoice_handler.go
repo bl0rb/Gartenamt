@@ -25,7 +25,7 @@ func AdminInvoiceManagementHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Render the invoice management template
 	tmpl := template.Must(LoadTemplate("templates/layout.html", "templates/invoice_management.html"))
-	tmpl.Execute(w, AddSessionToData(r, map[string]interface{}{
+	renderTemplate(w, r, tmpl, AddSessionToData(r, map[string]interface{}{
 		"Title": "Abrechnung",
 	}))
 }
