@@ -7,17 +7,32 @@ on:
   pull_request:
     branches:
       - main
+  # Dieselben Prüfungen laufen im Release-Workflow vor jeder Veröffentlichung.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   go-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Versionsangaben abgleichen
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: .github/scripts/check-versions.sh "$TAG"
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: 'go.mod'
+
+      - name: Lizenzhinweise abgleichen
+        run: .github/scripts/third-party-licenses.sh --check
 
       - name: Build
         run: go build ./...
@@ -28,29 +43,65 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Test (Race-Detektor)
+        run: go test -race ./...
+
+      - name: build-release.sh prüfen
+        run: .github/scripts/test-build-release.sh
+
   govulncheck:
     name: Schwachstellen-Scan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Meldet bekannte Schwachstellen in Go-Standardbibliothek und
       # Abhängigkeiten, die der Code tatsächlich aufruft. Die verwendete
       # Toolchain steht in go.mod - ein Fund heißt in der Regel: Go-Zeile dort
-      # auf einen aktuelleren Patch heben.
+      # auf einen aktuelleren Patch heben. go-version-input ausdrücklich leer,
+      # damit kein Vorgabewert der Action Vorrang vor go.mod bekommt.
       - name: govulncheck
         uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:
+          go-version-input: ''
           go-version-file: go.mod
           repo-checkout: false
+
+      # Mit einer anderen Toolchain hätte der Scan die falsche
+      # Standardbibliothek geprüft.
+      - name: Toolchain des Scans prüfen
+        run: |
+          WANT="go$(sed -n 's/^go //p' go.mod)"
+          GOT="$(go env GOVERSION)"
+          echo "Scan mit $GOT, go.mod verlangt $WANT"
+          [ "$GOT" = "$WANT" ]
 
   docker-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compose-Dateien prüfen
+        run: .github/scripts/check-compose.sh
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build-Kontext enthält keine lokalen Daten
+        run: |
+          mkdir -p nas-data/gartenamt backups
+          touch nas-data/gartenamt/x backups/x kleingarten.db .env .app_secret modules/public-web/certs/privkey.pem
+          docker build --progress=plain -f - . <<'DOCKERFILE'
+          FROM ubuntu:26.04
+          COPY . /ctx
+          RUN test -f /ctx/go.mod
+          RUN ! find /ctx -name nas-data -o -name backups -o -name '*.db' -o -name .env -o -name .app_secret -o -name '*.pem' | grep .
+          DOCKERFILE
+          rm -r nas-data backups kleingarten.db .env .app_secret modules/public-web/certs/privkey.pem
 
       - name: Build Docker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -58,6 +109,70 @@ jobs:
           context: .
           file: ./Dockerfile
           push: false
-          tags: gartenamt:test
+          load: true
+          # Name aus docker-compose.nas.yml, damit der nächste Schritt genau
+          # dieses Image startet statt eines aus der Registry.
+          tags: ghcr.io/bl0rb/gartenamt:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Weg aus DOCKER_DEPLOYMENT.md: Verzeichnisse anlegen, Besitzer setzen,
+      # starten. --wait endet erst, wenn der Healthcheck grün ist.
+      - name: Container nach Anleitung starten
+        env:
+          KLEINGARTEN_TAG: ci
+        run: |
+          mkdir -p nas-data/gartenamt nas-data/certs
+          sudo chown -R 10001:10001 nas-data
+          if ! docker compose -f docker-compose.nas.yml up -d --pull never --wait --wait-timeout 120; then
+            docker compose -f docker-compose.nas.yml logs
+            exit 1
+          fi
+          curl -fsSk https://localhost:8080/login > /dev/null
+          docker run --rm ghcr.io/bl0rb/gartenamt:ci cat /usr/share/doc/gartenamt/THIRD_PARTY_LICENSES \
+            | cmp - THIRD_PARTY_LICENSES
+          sudo test -s nas-data/gartenamt/kleingarten.db
+          docker compose -f docker-compose.nas.yml down
+
+      # Ohne Schreibrecht auf /data darf die App nicht in die flüchtige
+      # Container-Schicht ausweichen, sondern muss mit Fehler enden.
+      - name: Start ohne Schreibrecht auf /data schlägt fehl
+        run: |
+          sudo install -d -o root -g root -m 755 readonly-data
+          docker run -d --name ohne-rechte -v "$PWD/readonly-data:/data" ghcr.io/bl0rb/gartenamt:ci
+          CODE=$(timeout 60 docker wait ohne-rechte) || CODE=0
+          docker logs ohne-rechte
+          docker rm -f ohne-rechte
+          [ "$CODE" != "0" ]
+
+  public-web:
+    name: Öffentliche Webseite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Testzertifikat erzeugen
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" \
+            -keyout modules/public-web/certs/privkey.pem \
+            -out modules/public-web/certs/fullchain.pem
+
+      - name: Image bauen und nginx-Konfiguration prüfen
+        run: |
+          docker compose -f docker-compose.modular.yml build public-web
+          docker compose -f docker-compose.modular.yml run --rm public-web nginx -t
+
+      - name: Webseite starten und abrufen
+        run: |
+          docker compose -f docker-compose.modular.yml up -d public-web
+          trap 'docker compose -f docker-compose.modular.yml logs public-web' EXIT
+          HEADERS=$(curl -fsSkI --retry 10 --retry-delay 1 --retry-all-errors https://localhost:8443/impressum.html)
+          echo "$HEADERS"
+          grep -qi "^content-security-policy:" <<< "$HEADERS"
+          grep -qi "^x-content-type-options: nosniff" <<< "$HEADERS"
+          if grep -qi "^server: nginx/" <<< "$HEADERS"; then echo "❌ nginx-Version sichtbar"; exit 1; fi
+          TARGET=$(curl -sS -o /dev/null -w '%{redirect_url}' http://localhost:8081/kontakt.html)
+          echo "Weiterleitung nach $TARGET"
+          [ "$TARGET" = "https://localhost:8443/kontakt.html" ]

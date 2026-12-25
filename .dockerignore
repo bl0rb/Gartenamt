@@ -1,0 +1,35 @@
+# Laufzeitdaten, Geheimnisse und Build-Ergebnisse gehören nicht in den
+# Build-Kontext - sonst landen sie im Docker-Build-Cache.
+
+# Laufzeitdaten
+nas-data
+backups
+exports
+**/*.db
+**/*.db-*
+**/*.csv
+**/*.kgbak
+
+# Secrets & Zertifikate
+**/.app_secret
+**/.env
+**/.env.*
+!.env.example
+**/*.pem
+**/*.key
+
+# Vertrauliche Audit-Register
+.audit
+
+# Build-Ergebnisse
+binary
+build
+release
+**/*.tar
+**/*.tar.gz
+
+# .git bleibt im Kontext, weil go build daraus die Revision für die System-Info
+# liest. Zugangsdaten und lokale Historie werden dafür nicht gebraucht.
+.git/config
+.git/logs
+.git/hooks

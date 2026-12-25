@@ -53,7 +53,9 @@ func InitDB(dbPath string) (*sql.DB, error) {
 func insertDefaultData() error {
 	// 1. Bauindex-Daten einfügen (falls nicht vorhanden)
 	var count int
-	DB.QueryRow("SELECT COUNT(*) FROM bauindex_tabelle").Scan(&count)
+	if err := DB.QueryRow("SELECT COUNT(*) FROM bauindex_tabelle").Scan(&count); err != nil {
+		return err
+	}
 	if count == 0 {
 		bauindexData := []struct {
 			Jahr     int
@@ -74,7 +76,9 @@ func insertDefaultData() error {
 	}
 
 	// 2. Standard-Obstarten einfügen (falls nicht vorhanden)
-	DB.QueryRow("SELECT COUNT(*) FROM obstarten").Scan(&count)
+	if err := DB.QueryRow("SELECT COUNT(*) FROM obstarten").Scan(&count); err != nil {
+		return err
+	}
 	if count == 0 {
 		standardObstarten := []struct {
 			Name, Kategorie, Einheit, Beschreibung string
@@ -105,7 +109,9 @@ func insertDefaultData() error {
 	}
 
 	// 3. Standard-Zieranpflanzungen einfügen (falls nicht vorhanden)
-	DB.QueryRow("SELECT COUNT(*) FROM zieranpflanzungen").Scan(&count)
+	if err := DB.QueryRow("SELECT COUNT(*) FROM zieranpflanzungen").Scan(&count); err != nil {
+		return err
+	}
 	if count == 0 {
 		standardZieranpflanzungen := []struct {
 			Name, Kategorie, Beschreibung string

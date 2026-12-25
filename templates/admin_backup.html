@@ -14,14 +14,26 @@
             Die Dateien verwenden Semikolon als Trennzeichen und UTF-8 Encoding für deutsche Umlaute.
         </div>
 
-        {{if eq .Success "restore"}}
-        <div class="alert alert-success" role="alert"><i class="fas fa-check-circle"></i> Wiederherstellung erfolgreich abgeschlossen.</div>
-        {{end}}
         {{if eq .Success "verify"}}
         <div class="alert alert-success" role="alert"><i class="fas fa-shield-alt"></i> Backup-Prüfung erfolgreich: {{.VerifyInfo}}</div>
         {{end}}
+        {{if eq .Success "export_geloescht"}}
+        <div class="alert alert-success" role="alert"><i class="fas fa-check"></i> Die Exportdatei wurde gelöscht.</div>
+        {{end}}
         {{if .Error}}
-        <div class="alert alert-danger" role="alert"><i class="fas fa-exclamation-triangle"></i> Aktion fehlgeschlagen: {{.Error}}</div>
+        <div class="alert alert-danger" role="alert"><i class="fas fa-exclamation-triangle"></i> {{.Error}}</div>
+        {{end}}
+
+        {{with .ImportReport}}
+        <div class="alert alert-warning" role="alert">
+            <strong><i class="fas fa-exclamation-triangle"></i> Import in Tabelle {{.Table}} mit Fehlern:</strong>
+            {{.ImportedRows}} von {{.TotalRows}} Zeilen wurden importiert.
+            {{.ErrorRows}} Zeilen sind fehlerhaft und wurden nicht übernommen:
+            <ul class="mb-0 mt-2" style="max-height: 20rem; overflow-y: auto;">
+                {{range .Errors}}<li>{{.}}</li>
+                {{end}}
+            </ul>
+        </div>
         {{end}}
 
         <!-- CSV EXPORT Sektion -->
@@ -35,7 +47,9 @@
                         <!-- Vollständiger Export -->
                         <div class="mb-3">
                             <h6>Vollständiger Export</h6>
-                            <p class="text-muted">Exportiert alle Tabellen als CSV-Dateien</p>
+                            <p class="text-muted">Parzellen, Wertermittlungen, Obstarten, Zieranpflanzungen und Bauindex als
+                                CSV-Dateien in einer ZIP-Datei. Inspektionen, Ablesungen und Einstellungen enthält nur das
+                                Datenbank-Backup.</p>
                             <form method="POST" style="display: inline;">
                                 <input type="hidden" name="action" value="csv_export_all">
                                 <button type="submit" class="btn btn-success">
@@ -110,6 +124,8 @@
                     <div class="card-body">
                         <div class="alert alert-warning">
                             <strong>Achtung:</strong> Der Import überschreibt bestehende Daten mit derselben ID!
+                            Zeilen ohne ID legen einen neuen Datensatz an. Fehlerhafte Zeilen werden
+                            nicht übernommen und einzeln gemeldet.
                         </div>
 
                         <form method="POST" enctype="multipart/form-data" id="importForm">
@@ -209,6 +225,8 @@
                         <form method="POST" enctype="multipart/form-data" id="restoreForm" onsubmit="event.preventDefault(); openRestoreConfirm();">
                             <input type="hidden" name="action" value="database_restore">
                             <input type="file" class="form-control mb-2" name="backup_file" accept=".kgbak" required>
+                            <div class="form-text mb-2">Bis 256 MiB. Vorher wird automatisch eine verschlüsselte Sicherheitskopie des
+                                aktuellen Stands angelegt; währenddessen ist die Anwendung kurz nicht erreichbar.</div>
                             <button type="submit" class="btn btn-danger w-100">
                                 <i class="fas fa-upload"></i> Wiederherstellung starten
                             </button>
@@ -233,14 +251,23 @@
 
                         <!-- Bestehende Dateien anzeigen -->
                         <h6>Verfügbare Exports:</h6>
+                        <p class="text-muted small">Unverschlüsselt, mit Pächterdaten. Löschen Sie Dateien, die Sie nicht mehr brauchen.</p>
                         {{if .ExportFiles}}
                         <ul class="list-group list-group-flush">
                             {{range .ExportFiles}}
                             <li class="list-group-item d-flex justify-content-between align-items-center">
                                 <small>{{.}}</small>
-                                <a href="/admin/exports/{{.}}" class="btn btn-outline-primary btn-sm" title="Export herunterladen">
-                                    <i class="fas fa-download"></i>
-                                </a>
+                                <span class="d-flex gap-1">
+                                    <a href="/admin/exports/{{.}}" class="btn btn-outline-primary btn-sm" title="Export herunterladen">
+                                        <i class="fas fa-download"></i>
+                                    </a>
+                                    <form method="POST" action="/admin/exports/{{.}}/delete"
+                                          onsubmit="return confirm('Diese Exportdatei endgültig löschen?');">
+                                        <button type="submit" class="btn btn-outline-danger btn-sm" title="Export löschen">
+                                            <i class="fas fa-trash"></i>
+                                        </button>
+                                    </form>
+                                </span>
                             </li>
                             {{end}}
                         </ul>
@@ -282,8 +309,8 @@
                                 <ul>
                                     <li><strong>Trennzeichen:</strong> Semikolon (;)</li>
                                     <li><strong>Encoding:</strong> UTF-8 mit BOM</li>
-                                    <li><strong>Datumsformat:</strong> YYYY-MM-DD</li>
-                                    <li><strong>Dezimalzeichen:</strong> Punkt (.)</li>
+                                    <li><strong>Datumsformat:</strong> YYYY-MM-DD (Import auch TT.MM.JJJJ)</li>
+                                    <li><strong>Dezimalzeichen:</strong> Punkt (.), beim Import auch Komma</li>
                                 </ul>
                             </div>
                             <div class="col-md-6">
@@ -314,7 +341,7 @@
             <div class="modal-body">
                 <div class="alert alert-danger">
                     <i class="fas fa-exclamation-triangle"></i>
-                    <strong>Warnung:</strong> Die aktuelle Datenbank wird vollständig durch das Backup ersetzt. Diese Aktion kann nicht rückgängig gemacht werden!
+                    <strong>Warnung:</strong> Die aktuelle Datenbank wird vollständig durch das Backup ersetzt. Alle seitdem erfassten Daten verschwinden aus der Anwendung und liegen nur noch in der Sicherheitskopie. Alle Benutzer werden abgemeldet.
                 </div>
                 <p>Geben Sie zur Bestätigung <strong>WIEDERHERSTELLEN</strong> ein:</p>
                 <input type="text" class="form-control" id="restore-confirmation" placeholder="WIEDERHERSTELLEN">
@@ -336,9 +363,10 @@ function downloadExample(table) {
     
     switch(table) {
         case 'parzellen':
-            content = 'ID;Nummer;Groesse;Verein;Paechter_Name;Kuendigung_Datum;Erstellt_Am\n';
-            content += '1;001;350.5;Kleingartenverein Muster;Max Mustermann;2024-12-31;2024-01-01 10:00:00\n';
-            content += '2;002;280.0;Kleingartenverein Muster;Maria Musterfrau;;2024-01-01 10:00:00';
+            // Ohne ID, damit das Beispiel keine vorhandenen Parzellen überschreibt.
+            content = 'ID;Nummer;Groesse;Verein;Paechter_Name;Email;Telefon;Notizen;Kuendigung_Datum;Erstellt_Am;Paechter_Strasse;Paechter_Hausnr;Paechter_PLZ;Paechter_Ort;Paechter_Adress\n';
+            content += ';001;350.5;Kleingartenverein Muster;Max Mustermann;max@example.org;040 123456;;2024-12-31;2024-01-01 10:00:00;Gartenweg;3;22111;Hamburg;\n';
+            content += ';002;280.0;Kleingartenverein Muster;Maria Musterfrau;;;;;2024-01-01 10:00:00;;;;;';
             filename = 'parzellen_beispiel.csv';
             break;
         case 'obstarten':

@@ -65,15 +65,15 @@
                                         </div>
                                         <div class="col-6">
                                             <label for="wasser_jahr" class="form-label">Jahr</label>
-                                            <input type="number" id="wasser_jahr" class="form-control" min="2020" max="2099" required>
+                                            <input type="number" id="wasser_jahr" class="form-control" min="2000" max="2099" step="1" required>
                                         </div>
                                         <div class="col-6">
                                             <label for="wasser_verbrauch" class="form-label">Verbrauch (m³)</label>
-                                            <input type="number" id="wasser_verbrauch" class="form-control" step="0.01" required>
+                                            <input type="number" id="wasser_verbrauch" class="form-control" min="0" step="any" required>
                                         </div>
                                         <div class="col-6">
                                             <label for="wasser_kosten" class="form-label">Kosten (EUR)</label>
-                                            <input type="number" id="wasser_kosten" class="form-control" step="0.01" required>
+                                            <input type="number" id="wasser_kosten" class="form-control" min="0" step="0.01" required>
                                         </div>
                                         <div class="col-12">
                                             <label for="wasser_noten" class="form-label">Notizen</label>
@@ -114,15 +114,15 @@
                                         </div>
                                         <div class="col-6">
                                             <label for="strom_jahr" class="form-label">Jahr</label>
-                                            <input type="number" id="strom_jahr" class="form-control" min="2020" max="2099" required>
+                                            <input type="number" id="strom_jahr" class="form-control" min="2000" max="2099" step="1" required>
                                         </div>
                                         <div class="col-6">
                                             <label for="strom_verbrauch" class="form-label">Verbrauch (kWh)</label>
-                                            <input type="number" id="strom_verbrauch" class="form-control" step="0.01" required>
+                                            <input type="number" id="strom_verbrauch" class="form-control" min="0" step="any" required>
                                         </div>
                                         <div class="col-6">
                                             <label for="strom_kosten" class="form-label">Kosten (EUR)</label>
-                                            <input type="number" id="strom_kosten" class="form-control" step="0.01" required>
+                                            <input type="number" id="strom_kosten" class="form-control" min="0" step="0.01" required>
                                         </div>
                                         <div class="col-12">
                                             <label for="strom_noten" class="form-label">Notizen</label>
@@ -187,7 +187,7 @@
 
                             <div class="col-md-4">
                                 <label for="invoiceYear" class="form-label">Jahr</label>
-                                <input type="number" id="invoiceYear" class="form-control" min="2020" max="2099" value="2026" required>
+                                <input type="number" id="invoiceYear" class="form-control" min="2020" max="2099" required>
                             </div>
 
                             <div class="col-md-4">
@@ -223,7 +223,7 @@
                     <div class="card-body">
                         <div class="alert alert-info">
                             <i class="fas fa-info-circle"></i>
-                            Versand als HTML-E-Mail mit den ausgewählten PDF-Anhängen an die in der Parzelle hinterlegte E-Mail-Adresse.
+                            Versand als HTML-E-Mail mit den ausgewählten PDF-Anhängen. Rechnungen und Protokolle gehen an den Pächter, der bei der Erfassung eingetragen war. Weicht er vom heutigen ab oder ist keiner erfasst, wird vor dem Versand nachgefragt.
                         </div>
 
                         <div class="mb-3">
@@ -272,7 +272,7 @@
                             </div>
                         </div>
 
-                        <button type="button" class="btn btn-success" onclick="sendSingleEmail()">
+                        <button type="button" class="btn btn-success" id="sendSingleButton" onclick="sendSingleEmail()">
                             <i class="fas fa-paper-plane"></i> E-Mail an Parzelle senden
                         </button>
                     </div>
@@ -287,9 +287,10 @@
                             <label for="bulkParzelleSelect" class="form-label">Mehrere Parzellen auswählen</label>
                             <select id="bulkParzelleSelect" class="form-select" multiple size="8"></select>
                         </div>
-                        <button type="button" class="btn btn-outline-danger" onclick="sendBulkEmails()">
+                        <button type="button" class="btn btn-outline-danger" id="sendBulkButton" onclick="sendBulkEmails()">
                             <i class="fas fa-paper-plane"></i> Sammelversand starten
                         </button>
+                        <div id="bulkResult" class="mt-3"></div>
                     </div>
                 </div>
 
@@ -313,6 +314,7 @@
     const today = new Date();
     document.getElementById('wasser_jahr').value = today.getFullYear();
     document.getElementById('strom_jahr').value = today.getFullYear();
+    document.getElementById('invoiceYear').value = today.getFullYear();
 
     document.getElementById('utilities-tab').addEventListener('shown.bs.tab', () => {
         if (!currentParzelleId) {
@@ -326,8 +328,7 @@
     function loadParzelleOptions(forInvoices = false) {
         const selectId = forInvoices ? 'invoiceParzelleSelect' : 'parzelleSelect';
         // Load parzellen from API
-        fetch('/api/parzellen')
-            .then(r => r.json())
+        fetchJSON('/api/parzellen')
             .then(parzellen => {
                 const select = document.getElementById(selectId);
                 select.innerHTML = '<option value="">-- Wählen Sie eine Parzelle --</option>';
@@ -354,7 +355,7 @@
                     loadInvoiceHistory();
                 }
             })
-            .catch(e => showMessage(`Fehler beim Laden der Parzellen: ${e}`, 'error'));
+            .catch(e => showMessage(`Fehler beim Laden der Parzellen: ${e.message}`, 'error'));
     }
 
     function loadParzelleUtilities() {
@@ -369,33 +370,38 @@
         document.getElementById('utilitiesContent').style.display = 'block';
 
         // Load Wasser records
-        fetch(`/parzellen/${currentParzelleId}/wasser`)
-            .then(r => r.json())
+        fetchJSON(`/parzellen/${currentParzelleId}/wasser`)
             .then(records => {
                 const html = records && records.length ? records.map(r =>
                     `<div class="list-group-item d-flex justify-content-between align-items-center">
-                        <span><strong>${r.monat}/${r.jahr}:</strong> ${r.verbrauch} m³ &ndash; €${r.kosten.toFixed(2)}</span>
+                        <span><strong>${r.monat}/${r.jahr}:</strong> ${r.verbrauch} m³ &ndash; €${r.kosten.toFixed(2)} <small class="text-muted">${paechterText(r.paechter)}</small></span>
                         <button type="button" class="btn btn-outline-danger btn-sm" title="Eintrag entfernen" onclick="deleteWasser(${r.id})"><i class="fas fa-trash"></i></button>
                     </div>`
                 ).join('') : '<div class="text-center py-3"><i class="fas fa-tint fa-2x text-muted mb-2"></i><p class="text-muted mb-0">Noch keine Wassereinträge vorhanden</p></div>';
                 document.getElementById('wasserList').innerHTML = html;
-            });
+            })
+            .catch(e => showMessage(`Fehler beim Laden der Wassereinträge: ${e.message}`, 'error'));
 
         // Load Strom records
-        fetch(`/parzellen/${currentParzelleId}/strom`)
-            .then(r => r.json())
+        fetchJSON(`/parzellen/${currentParzelleId}/strom`)
             .then(records => {
                 const html = records && records.length ? records.map(r =>
                     `<div class="list-group-item d-flex justify-content-between align-items-center">
-                        <span><strong>${r.monat}/${r.jahr}:</strong> ${r.verbrauch} kWh &ndash; €${r.kosten.toFixed(2)}</span>
+                        <span><strong>${r.monat}/${r.jahr}:</strong> ${r.verbrauch} kWh &ndash; €${r.kosten.toFixed(2)} <small class="text-muted">${paechterText(r.paechter)}</small></span>
                         <button type="button" class="btn btn-outline-danger btn-sm" title="Eintrag entfernen" onclick="deleteStrom(${r.id})"><i class="fas fa-trash"></i></button>
                     </div>`
                 ).join('') : '<div class="text-center py-3"><i class="fas fa-bolt fa-2x text-muted mb-2"></i><p class="text-muted mb-0">Noch keine Stromeinträge vorhanden</p></div>';
                 document.getElementById('stromList').innerHTML = html;
-            });
+            })
+            .catch(e => showMessage(`Fehler beim Laden der Stromeinträge: ${e.message}`, 'error'));
     }
 
     function saveWasser() {
+        // Der Knopf sendet das Formular nicht ab, daher hier ausdrücklich prüfen.
+        if (!document.getElementById('wasserForm').reportValidity()) {
+            return;
+        }
+
         const data = {
             monat: parseInt(document.getElementById('wasser_monat').value),
             jahr: parseInt(document.getElementById('wasser_jahr').value),
@@ -404,21 +410,26 @@
             noten: document.getElementById('wasser_noten').value
         };
 
-        fetch(`/parzellen/${currentParzelleId}/wasser`, {
+        fetchJSON(`/parzellen/${currentParzelleId}/wasser`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         })
-        .then(r => r.json())
-        .then(result => {
-            showMessage(`Wassereintrag gespeichert`, 'success');
+        .then(eintrag => {
+            showMessage(`Wassereintrag gespeichert (${eintrag.paechter ? `Pächter: ${eintrag.paechter.name}` : 'Pächter nicht erfasst'})`, 'success');
             document.getElementById('wasserForm').reset();
+            document.getElementById('wasser_jahr').value = data.jahr;
             loadParzelleUtilities();
         })
-        .catch(e => showMessage(`Fehler: ${e}`, 'error'));
+        .catch(e => showMessage(`Fehler: ${e.message}`, 'error'));
     }
 
     function saveStrom() {
+        // Der Knopf sendet das Formular nicht ab, daher hier ausdrücklich prüfen.
+        if (!document.getElementById('stromForm').reportValidity()) {
+            return;
+        }
+
         const data = {
             monat: parseInt(document.getElementById('strom_monat').value),
             jahr: parseInt(document.getElementById('strom_jahr').value),
@@ -427,37 +438,39 @@
             noten: document.getElementById('strom_noten').value
         };
 
-        fetch(`/parzellen/${currentParzelleId}/strom`, {
+        fetchJSON(`/parzellen/${currentParzelleId}/strom`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         })
-        .then(r => r.json())
-        .then(result => {
-            showMessage(`Stromeintrag gespeichert`, 'success');
+        .then(eintrag => {
+            showMessage(`Stromeintrag gespeichert (${eintrag.paechter ? `Pächter: ${eintrag.paechter.name}` : 'Pächter nicht erfasst'})`, 'success');
             document.getElementById('stromForm').reset();
+            document.getElementById('strom_jahr').value = data.jahr;
             loadParzelleUtilities();
         })
-        .catch(e => showMessage(`Fehler: ${e}`, 'error'));
+        .catch(e => showMessage(`Fehler: ${e.message}`, 'error'));
     }
 
     function deleteWasser(id) {
         if (confirm('Wirklich löschen?')) {
-            fetch(`/wasser/${id}/delete`, { method: 'POST' })
+            fetchJSON(`/wasser/${id}/delete`, { method: 'POST' })
                 .then(() => {
                     showMessage('Wassereintrag gelöscht', 'success');
                     loadParzelleUtilities();
-                });
+                })
+                .catch(e => showMessage(`Löschen fehlgeschlagen: ${e.message}`, 'error'));
         }
     }
 
     function deleteStrom(id) {
         if (confirm('Wirklich löschen?')) {
-            fetch(`/strom/${id}/delete`, { method: 'POST' })
+            fetchJSON(`/strom/${id}/delete`, { method: 'POST' })
                 .then(() => {
                     showMessage('Stromeintrag gelöscht', 'success');
                     loadParzelleUtilities();
-                });
+                })
+                .catch(e => showMessage(`Löschen fehlgeschlagen: ${e.message}`, 'error'));
         }
     }
 
@@ -472,23 +485,23 @@
             return;
         }
 
-        fetch(`/parzellen/${parzelleId}/invoice?month=${month}&year=${year}&type=${type}`)
-            .then(r => r.json())
+        fetchJSON(`/parzellen/${parzelleId}/invoice?month=${month}&year=${year}&type=${type}`)
             .then(data => {
                 document.getElementById('invoicePreview').innerHTML = `
                     <div class="card">
                         <div class="card-header"><i class="fas fa-file-invoice"></i> Rechnung Vorschau</div>
                         <div class="card-body">
-                            <p><strong>Parzelle:</strong> ${data.parzelle.nummer}</p>
-                            <p><strong>Pächter:</strong> ${data.parzelle.paechter_name}</p>
-                            <p><strong>Adresse:</strong><br>${formatInvoiceAddress(data.parzelle)}</p>
-                            <p><strong>Organisation:</strong> ${data.organization.name}</p>
-                            <p><strong>Zeitraum:</strong> ${data.month}/${data.year}</p>
-                            <p class="mb-0"><strong>Rechnung Typ:</strong> ${data.invoiceType}</p>
+                            <p><strong>Parzelle:</strong> ${escapeHtml(data.parzelle.nummer)}</p>
+                            <p><strong>Pächter:</strong> ${paechterText(data.paechter)}</p>
+                            <p><strong>Adresse:</strong><br>${escapeHtml(data.paechter?.adresse || '-')}</p>
+                            <p><strong>Organisation:</strong> ${escapeHtml(data.organization.name)}</p>
+                            <p><strong>Zeitraum:</strong> ${escapeHtml(data.month)}/${escapeHtml(data.year)}</p>
+                            <p class="mb-0"><strong>Rechnung Typ:</strong> ${escapeHtml(data.invoiceType)}</p>
                         </div>
                     </div>
                 `;
-            });
+            })
+            .catch(e => showMessage(`Vorschau nicht möglich: ${e.message}`, 'error'));
     }
 
     function printInvoice() {
@@ -515,13 +528,7 @@
             return;
         }
 
-        fetch(`/parzellen/${parzelleId}/invoice/history`)
-            .then(r => {
-                if (!r.ok) {
-                    throw new Error('Historie konnte nicht geladen werden');
-                }
-                return r.json();
-            })
+        fetchJSON(`/parzellen/${parzelleId}/invoice/history`)
             .then(data => {
                 const history = data.history || [];
                 if (!history.length) {
@@ -538,9 +545,14 @@
                         actions.push(`<button type="button" class="btn btn-outline-secondary" onclick="downloadOldInvoice(${parzelleId}, ${entry.month}, ${entry.year}, 'strom')">Strom PDF</button>`);
                     }
 
+                    if (entry.unassigned && data.parzelle.paechter_name) {
+                        actions.push(`<button type="button" class="btn btn-outline-secondary" onclick="assignTenant(${parzelleId}, ${entry.month}, ${entry.year})">Pächter zuordnen</button>`);
+                    }
+
                     return `
                         <tr>
                             <td>${String(entry.month).padStart(2, '0')}/${entry.year}</td>
+                            <td>${escapeHtml(entry.paechter)}</td>
                             <td>${entry.has_wasser ? 'Ja' : '-'}</td>
                             <td>${entry.has_strom ? 'Ja' : '-'}</td>
                             <td>${(entry.total_kosten || 0).toFixed(2)} €</td>
@@ -555,6 +567,7 @@
                             <thead>
                                 <tr>
                                     <th>Zeitraum</th>
+                                    <th>Pächter</th>
                                     <th>Wasser</th>
                                     <th>Strom</th>
                                     <th>Gesamt</th>
@@ -567,13 +580,35 @@
                 `;
             })
             .catch(e => {
-                historyEl.innerHTML = `<div class="alert alert-danger mb-0">${e.message}</div>`;
+                historyEl.innerHTML = `<div class="alert alert-danger mb-0">${escapeHtml(e.message)}</div>`;
             });
     }
 
     function downloadOldInvoice(parzelleId, month, year, type) {
         const url = `/parzellen/${parzelleId}/invoice/pdf?month=${month}&year=${year}&type=${type}`;
         window.open(url, '_blank');
+    }
+
+    // Ablesungen aus der Zeit vor dem Pächterbezug kennen keinen Pächter. Sie
+    // werden nur auf ausdrücklichen Wunsch dem heutigen zugeordnet.
+    async function assignTenant(parzelleId, month, year) {
+        const zeitraum = `${String(month).padStart(2, '0')}/${year}`;
+        try {
+            const { parzelle } = await fetchJSON(`/parzellen/${parzelleId}/invoice/history`);
+            const seit = parzelle.paechter_seit ? ` Achtung: Der letzte Pächterwechsel wurde am ${new Date(parzelle.paechter_seit).toLocaleDateString('de-DE')} erfasst.` : '';
+            if (!confirm(`Ablesungen für ${zeitraum} ohne erfassten Pächter fest ${parzelle.paechter_name} zuordnen?${seit}`)) {
+                return;
+            }
+            await fetchJSON(`/parzellen/${parzelleId}/invoice/assign`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ month, year })
+            });
+            showMessage(`Ablesungen für ${zeitraum} zugeordnet`, 'success');
+            loadInvoiceHistory();
+        } catch (e) {
+            showMessage(`Zuordnen fehlgeschlagen: ${e.message}`, 'error');
+        }
     }
 
     function exportAllInvoices() {
@@ -601,76 +636,244 @@
         };
     }
 
-    function sendSingleEmail() {
+    // Während eines Versands sind alle Versandknöpfe gesperrt, sonst löst ein
+    // zweiter Klick denselben Versand noch einmal aus.
+    let versandLaeuft = false;
+
+    function setVersandLaeuft(laeuft) {
+        versandLaeuft = laeuft;
+        document.getElementById('sendSingleButton').disabled = laeuft;
+        document.getElementById('sendBulkButton').disabled = laeuft;
+    }
+
+    window.addEventListener('beforeunload', e => {
+        if (versandLaeuft) {
+            e.preventDefault();
+        }
+    });
+
+    // Antworten, nach denen der Server erst mit einer ausdrücklichen Freigabe
+    // sendet: Status -> [Kennzeichen der zweiten Anfrage, Frage].
+    const RUECKFRAGEN = {
+        already_sent: ['resend', 'Trotzdem erneut senden?'],
+        tenant_unassigned: ['assign_tenant', 'Dem heutigen Pächter fest zuordnen und an ihn senden?'],
+        tenant_changed: ['confirm_tenant', 'An den damals erfassten Pächter senden?']
+    };
+
+    async function sendSingleEmail() {
         const parzelleId = document.getElementById('invoiceParzelleSelect').value;
         const payload = getEmailPayload();
 
+        if (versandLaeuft) {
+            return;
+        }
         if (!parzelleId || !payload.month || !payload.year) {
             showMessage('Bitte wählen Sie Parzelle, Monat und Jahr aus', 'error');
             return;
         }
 
-        fetch(`/parzellen/${parzelleId}/email/send`, {
+        // Jede Freigabe gilt für ihre Frage, eine weitere wird wieder gestellt.
+        const senden = freigaben => fetchJSON(`/parzellen/${parzelleId}/email/send`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        })
-        .then(async r => {
-            const data = await r.json();
-            if (!r.ok) {
-                throw new Error(data.error || 'Versand fehlgeschlagen');
+            body: JSON.stringify({ ...payload, ...freigaben })
+        }).catch(e => {
+            const [freigabe, frage] = RUECKFRAGEN[e.data?.status] || [];
+            if (!freigabe || freigaben[freigabe]) {
+                throw e;
             }
-            return data;
-        })
-        .then(data => {
-            showMessage(`E-Mail an ${data.recipient} gesendet`, 'success');
-        })
-        .catch(e => showMessage(e.message, 'error'));
+            return confirm(`${e.message}. ${frage}`) ? senden({ ...freigaben, [freigabe]: true }) : null;
+        });
+
+        setVersandLaeuft(true);
+        try {
+            const data = await senden({});
+            if (data) {
+                showMessage(`E-Mail an ${data.recipient} gesendet.${data.warning ? ' ' + data.warning : ''}`, data.warning ? 'error' : 'success');
+            }
+        } catch (e) {
+            showMessage(e.message, 'error');
+        } finally {
+            setVersandLaeuft(false);
+        }
     }
 
+    // Der Sammelversand läuft in kleinen Paketen vom Browser aus. So bleibt jede
+    // Anfrage auch bei trägem Mailserver innerhalb der Antwortfrist des Servers,
+    // und der Fortschritt ist sichtbar.
+    const BULK_PAKET = 3;
+    let bulkVersand = null; // { payload, zeitraum, ergebnisse: Map(id -> { label, freigaben, status, error, warning }) }
+    let bulkAnhalten = false;
+
     function sendBulkEmails() {
-        const selectedParzellen = Array.from(document.getElementById('bulkParzelleSelect').selectedOptions)
-            .map(option => parseInt(option.value, 10));
+        const parzellen = Array.from(document.getElementById('bulkParzelleSelect').selectedOptions)
+            .map(option => [parseInt(option.value, 10), { label: option.textContent, status: 'pending' }]);
         const payload = getEmailPayload();
 
-        if (!selectedParzellen.length || !payload.month || !payload.year) {
+        if (versandLaeuft) {
+            return;
+        }
+        if (!parzellen.length || !payload.month || !payload.year) {
             showMessage('Bitte wählen Sie mindestens eine Parzelle, Monat und Jahr aus', 'error');
             return;
         }
 
-        if (!confirm(`E-Mails an ${selectedParzellen.length} Parzelle(n) senden?`)) {
+        const zeitraum = `${String(payload.month).padStart(2, '0')}/${payload.year}`;
+        if (!confirm(`E-Mails für ${zeitraum} an ${parzellen.length} Parzelle(n) senden?`)) {
             return;
         }
 
-        fetch('/abrechnung/emails/send-bulk', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                parzelle_ids: selectedParzellen,
-                month: payload.month,
-                year: payload.year,
-                subject: payload.subject,
-                message: payload.message,
-                attachment_types: payload.attachment_types
-            })
-        })
-        .then(r => r.json())
-        .then(data => {
-            showMessage(`${data.success_count} von ${data.total_count} E-Mails erfolgreich versendet`, 'success');
-        })
-        .catch(e => showMessage(`Fehler beim Sammelversand: ${e}`, 'error'));
+        bulkVersand = { payload, zeitraum, ergebnisse: new Map(parzellen) };
+        return runBulkVersand([...bulkVersand.ergebnisse.keys()]);
     }
 
-    function formatInvoiceAddress(parzelle) {
-        const streetLine = [parzelle.paechter_strasse, parzelle.paechter_hausnr].filter(Boolean).join(' ').trim();
-        const cityLine = [parzelle.paechter_plz, parzelle.paechter_ort].filter(Boolean).join(' ').trim();
-        const parts = [streetLine, cityLine].filter(Boolean);
+    function bulkIds(...status) {
+        return [...bulkVersand.ergebnisse].filter(([, e]) => status.includes(e.status)).map(([id]) => id);
+    }
 
-        if (parts.length) {
-            return parts.join('<br>');
+    // Wiederholt nur, was nicht hinausging, mit denselben Angaben wie im ersten Lauf.
+    function retryBulkEmails() {
+        const ids = bulkIds('failed', 'unknown', 'pending');
+        if (!versandLaeuft && ids.length && confirm(`Versand für ${bulkVersand.zeitraum} an ${ids.length} Parzelle(n) wiederholen?`)) {
+            return runBulkVersand(ids);
+        }
+    }
+
+    function resendBulkEmails() {
+        const ids = bulkIds('already_sent', 'unconfirmed');
+        if (!versandLaeuft && ids.length && confirm(`${ids.length} Parzelle(n) haben die Unterlagen für ${bulkVersand.zeitraum} bereits oder möglicherweise erhalten. Wirklich noch einmal senden?`)) {
+            return runBulkVersand(ids, 'resend');
+        }
+    }
+
+    function assignBulkEmails() {
+        const ids = bulkIds('tenant_unassigned');
+        if (!versandLaeuft && ids.length && confirm(`Unterlagen von ${ids.length} Parzelle(n) fest dem heute eingetragenen Pächter zuordnen und an ihn senden? Um wen es geht, steht in der Spalte Hinweis.`)) {
+            return runBulkVersand(ids, 'assign_tenant');
+        }
+    }
+
+    function confirmTenantBulkEmails() {
+        const ids = bulkIds('tenant_changed');
+        if (!versandLaeuft && ids.length && confirm(`Unterlagen von ${ids.length} Parzelle(n) gehören nicht dem heute eingetragenen Pächter. An die damals erfassten Pächter senden? Um wen es geht, steht in der Spalte Hinweis.`)) {
+            return runBulkVersand(ids, 'confirm_tenant');
+        }
+    }
+
+    // freigabe ist das Kennzeichen aus RUECKFRAGEN, das die Benutzer gerade
+    // bestätigt haben. Freigaben zum Pächter gelten je Parzelle weiter, die zum
+    // erneuten Versand nur für diesen Lauf.
+    async function runBulkVersand(ids, freigabe) {
+        const { payload, ergebnisse } = bulkVersand;
+        const setze = (id, werte) => ergebnisse.set(id, { label: ergebnisse.get(id).label, freigaben: ergebnisse.get(id).freigaben, ...werte });
+        const pakete = [];
+        ids.forEach(id => {
+            const freigaben = { ...ergebnisse.get(id).freigaben, resend: false, ...(freigabe && { [freigabe]: true }) };
+            setze(id, { status: 'pending', freigaben });
+            const schluessel = JSON.stringify(freigaben);
+            let paket = pakete.findLast(p => p.schluessel === schluessel);
+            if (!paket || paket.ids.length === BULK_PAKET) {
+                paket = { schluessel, freigaben, ids: [] };
+                pakete.push(paket);
+            }
+            paket.ids.push(id);
+        });
+
+        bulkAnhalten = false;
+        setVersandLaeuft(true);
+        try {
+            for (const paket of pakete) {
+                if (bulkAnhalten) {
+                    break;
+                }
+                renderBulkVersand();
+                try {
+                    const data = await fetchJSON('/abrechnung/emails/send-bulk', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ ...payload, ...paket.freigaben, parzelle_ids: paket.ids })
+                    });
+                    data.results.forEach(r => setze(r.parzelle_id, r));
+                } catch (e) {
+                    // Was der Server von diesem Paket noch versendet hat, ist offen.
+                    // Beim Wiederholen erkennt er bereits versendete Rechnungen.
+                    paket.ids.forEach(id => setze(id, { status: 'unknown', error: `Ergebnis unbekannt: ${e.message}` }));
+                    break;
+                }
+            }
+        } finally {
+            setVersandLaeuft(false);
+            renderBulkVersand();
+        }
+    }
+
+    const BULK_STATUS = {
+        sent: ['success', 'Gesendet'],
+        failed: ['danger', 'Fehlgeschlagen'],
+        unknown: ['danger', 'Unbekannt'],
+        unconfirmed: ['warning', 'Nicht bestätigt'],
+        already_sent: ['warning', 'Bereits versendet'],
+        tenant_unassigned: ['warning', 'Pächter nicht erfasst'],
+        tenant_changed: ['warning', 'Anderer Pächter'],
+        pending: ['secondary', 'Nicht gesendet']
+    };
+
+    // Die Liste bleibt stehen, bis ein neuer Sammelversand beginnt.
+    function renderBulkVersand() {
+        const { zeitraum, ergebnisse } = bulkVersand;
+        const gesendet = bulkIds('sent').length;
+        const wiederholbar = bulkIds('failed', 'unknown', 'pending').length;
+        const erneut = bulkIds('already_sent', 'unconfirmed').length;
+
+        const ohnePaechter = bulkIds('tenant_unassigned').length;
+        const andererPaechter = bulkIds('tenant_changed').length;
+
+        const rows = [...ergebnisse].map(([id, e]) => {
+            const [farbe, text] = versandLaeuft && e.status === 'pending' ? ['secondary', 'Wartet'] : BULK_STATUS[e.status] || BULK_STATUS.unknown;
+            return `
+                <tr>
+                    <td>${escapeHtml(e.label || `Parzelle ${id}`)}</td>
+                    <td><span class="badge bg-${farbe}">${text}</span></td>
+                    <td>${escapeHtml([e.error, e.warning].filter(Boolean).join(' – '))}</td>
+                </tr>
+            `;
+        }).join('');
+
+        let actions = '';
+        if (versandLaeuft) {
+            actions = '<button type="button" class="btn btn-outline-secondary btn-sm" onclick="bulkAnhalten = true; this.disabled = true;">Versand anhalten</button>';
+        } else {
+            if (wiederholbar) {
+                actions += `<button type="button" class="btn btn-outline-danger btn-sm" onclick="retryBulkEmails()">Fehlgeschlagene wiederholen (${wiederholbar})</button>`;
+            }
+            if (erneut) {
+                actions += `<button type="button" class="btn btn-outline-secondary btn-sm" onclick="resendBulkEmails()">Trotzdem erneut senden (${erneut})</button>`;
+            }
+            if (ohnePaechter) {
+                actions += `<button type="button" class="btn btn-outline-secondary btn-sm" onclick="assignBulkEmails()">Heutigem Pächter zuordnen und senden (${ohnePaechter})</button>`;
+            }
+            if (andererPaechter) {
+                actions += `<button type="button" class="btn btn-outline-secondary btn-sm" onclick="confirmTenantBulkEmails()">An erfassten Pächter senden (${andererPaechter})</button>`;
+            }
         }
 
-        return parzelle.paechter_adress || '-';
+        document.getElementById('bulkResult').innerHTML = `
+            <div role="status" class="alert alert-${versandLaeuft ? 'info' : gesendet === ergebnisse.size ? 'success' : 'warning'}">
+                ${versandLaeuft ? 'Versand läuft: ' : ''}${gesendet} von ${ergebnisse.size} E-Mails für ${escapeHtml(zeitraum)} versendet
+            </div>
+            <div class="d-flex flex-wrap gap-2 mb-3">${actions}</div>
+            <div class="table-responsive">
+                <table class="table table-sm mb-0">
+                    <thead><tr><th>Parzelle</th><th>Status</th><th>Hinweis</th></tr></thead>
+                    <tbody>${rows}</tbody>
+                </table>
+            </div>
+        `;
+    }
+
+    // Pächter bei der Erfassung als HTML, wie models.PaechterStand.Anzeige.
+    function paechterText(paechter) {
+        return escapeHtml(paechter ? paechter.name : 'Pächter nicht erfasst');
     }
 
     function showMessage(msg, type) {
