@@ -26,7 +26,7 @@ Danach ist die App unter `https://<nas-ip>:8080` erreichbar (Zertifikatswarnung 
 **Update auf eine neue Version:**
 
 ```bash
-# In der .env neben der Compose-Datei, z.B. KLEINGARTEN_TAG=1.4.0
+# In der .env neben der Compose-Datei, z.B. KLEINGARTEN_TAG=1.4.1
 docker compose -f docker-compose.nas.yml pull
 docker compose -f docker-compose.nas.yml up -d
 ```
