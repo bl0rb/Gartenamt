@@ -119,7 +119,7 @@ Vor einem Release `VERSION` und die Tag-Defaults in `docker-compose.nas.yml` und
 
 - `gartenamt-X.Y.Z-windows-amd64.exe`
 - `gartenamt-X.Y.Z-linux-amd64`
-- `gartenamt-X.Y.Z-macos-universal.dmg` (Apple Silicon + Intel)
+- `gartenamt-X.Y.Z-macos-universal.dmg` (Apple Silicon + Intel, ab macOS 13 Ventura)
 - `gartenamt-X.Y.Z-third-party-licenses.txt` (Lizenzhinweise zu fremden Bestandteilen, liegen auch in der macOS-App und im Docker-Image)
 
 Die Prüfsummen erkennen Übertragungsfehler, sind aber kein Herkunftsnachweis. Binaries und Docker-Image sind nicht signiert.

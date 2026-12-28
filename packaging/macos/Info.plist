@@ -20,6 +20,9 @@
     <string>__APP_VERSION__</string>
     <key>CFBundleVersion</key>
     <string>__APP_VERSION__</string>
+    <!-- Mindestens so hoch wie von Go verlangt (go.dev/wiki/MinimumRequirements) -->
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
     <key>NSHumanReadableCopyright</key>
     <string>PolyForm Noncommercial 1.0.0 - https://github.com/bl0rb/Gartenamt</string>
     <key>NSHighResolutionCapable</key>
