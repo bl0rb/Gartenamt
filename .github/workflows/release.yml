@@ -98,9 +98,16 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           LDFLAGS="-s -w -X github.com/bl0rb/gartenamt/handlers.AppVersion=${VERSION}"
-          CGO_ENABLED=1 GOARCH=arm64 go build -ldflags "$LDFLAGS" -o build-arm64 .
-          CGO_ENABLED=1 GOARCH=amd64 CGO_CFLAGS="-arch x86_64" CGO_LDFLAGS="-arch x86_64" \
-            go build -ldflags "$LDFLAGS" -o build-amd64 .
+          # Ohne Angabe übernimmt clang die macOS-Version des Runners als
+          # Mindestversion. Maßgeblich ist der Wert aus der Info.plist.
+          MIN_MACOS=$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' packaging/macos/Info.plist)
+          build() { # GOARCH, Architektur für clang
+            CFLAGS="-O2 -g -arch $2 -mmacosx-version-min=$MIN_MACOS"
+            CGO_ENABLED=1 GOARCH="$1" CGO_CFLAGS="$CFLAGS" CGO_LDFLAGS="$CFLAGS" \
+              go build -ldflags "$LDFLAGS" -o "build-$1" .
+          }
+          build arm64 arm64
+          build amd64 x86_64
           lipo -create -output gartenamt build-arm64 build-amd64
           ARCHS=$(lipo -archs gartenamt)
           echo "Architekturen: $ARCHS"
@@ -108,6 +115,11 @@ jobs:
             *x86_64*arm64*|*arm64*x86_64*) ;;
             *) echo "❌ Universal-Binary-Check fehlgeschlagen"; exit 1 ;;
           esac
+          for ARCH in arm64 x86_64; do
+            FOUND=$(vtool -arch "$ARCH" -show-build gartenamt | awk '$1 == "minos" { print $2 }')
+            echo "Mindestversion $ARCH: macOS $FOUND"
+            [ "$FOUND" = "$MIN_MACOS" ] || { echo "❌ erwartet macOS $MIN_MACOS"; exit 1; }
+          done
 
       - name: Assemble .app bundle and DMG
         run: |
