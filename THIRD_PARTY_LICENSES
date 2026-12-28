@@ -8,7 +8,7 @@ unter /usr/share/doc.
 
 Erzeugt mit .github/scripts/third-party-licenses.sh, nicht von Hand ändern.
 
-- Go (Laufzeit und Standardbibliothek) 1.26.12 (BSD-3-Clause)
+- Go (Laufzeit und Standardbibliothek) 1.27.5 (BSD-3-Clause)
 - fyne.io/systray v1.12.2 (Apache-2.0)
 - github.com/godbus/dbus/v5 v5.1.0 (BSD-2-Clause)
 - github.com/gorilla/mux v1.8.1 (BSD-3-Clause)
@@ -25,7 +25,7 @@ Erzeugt mit .github/scripts/third-party-licenses.sh, nicht von Hand ändern.
 - MinGW-w64 winpthreads (MIT, BSD-3-Clause)
 
 ================================================================================
-Go (Laufzeit und Standardbibliothek) 1.26.12
+Go (Laufzeit und Standardbibliothek) 1.27.5
 Lizenz: BSD-3-Clause
 Enthalten in: allen Programmen und dem Docker-Image
 ================================================================================

@@ -21,6 +21,9 @@ fi
 GO_VERSION=$(sed -n 's/^go //p' go.mod)
 export GOTOOLCHAIN="go$GO_VERSION"
 GOROOT_DIR=$(go env GOROOT)
+# Homebrew legt LICENSE eine Ebene über GOROOT ab.
+GO_LICENSE="$GOROOT_DIR/LICENSE"
+[ -f "$GO_LICENSE" ] || GO_LICENSE="$GOROOT_DIR/../LICENSE"
 
 WORK=$(mktemp -d)
 trap 'rm -r "$WORK"' EXIT
@@ -65,7 +68,7 @@ section() { # Name, Version, Lizenz, Verwendung, Textdateien...
 ALL="allen Programmen und dem Docker-Image"
 
 section "Go (Laufzeit und Standardbibliothek)" "$GO_VERSION" "BSD-3-Clause" "$ALL" \
-    "$GOROOT_DIR/LICENSE" "$GOROOT_DIR/PATENTS"
+    "$GO_LICENSE" "$GOROOT_DIR/PATENTS"
 
 # Je Betriebssystem werden andere Module gelinkt (tray_desktop.go).
 for target in linux/amd64 windows/amd64 darwin/amd64 darwin/arm64; do
