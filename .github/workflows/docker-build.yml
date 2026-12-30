@@ -134,6 +134,14 @@ jobs:
           sudo test -s nas-data/gartenamt/kleingarten.db
           docker compose -f docker-compose.nas.yml down
 
+      # Das Linux-Programm des Releases stammt aus demselben Builder.
+      - name: Programm außerhalb des Images starten
+        run: |
+          docker create --name programm ghcr.io/bl0rb/gartenamt:ci
+          docker cp programm:/usr/bin/gartenamt gartenamt-linux-amd64
+          docker rm programm
+          .github/scripts/check-linux-binary.sh gartenamt-linux-amd64
+
       # Ohne Schreibrecht auf /data darf die App nicht in die flüchtige
       # Container-Schicht ausweichen, sondern muss mit Fehler enden.
       - name: Start ohne Schreibrecht auf /data schlägt fehl
